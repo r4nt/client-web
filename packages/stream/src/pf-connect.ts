@@ -48,6 +48,15 @@ export interface Plane {
   mldsa_cert_der?: string;
   /** The P-256 identity's signature over `ROLLOVER` and both certificates' fingerprints. */
   rollover_sig?: string;
+  /** The host's WebRTC peer, absent while it is off: its DTLS certificate hash, attested as
+   *  `cert_hash_sha256` is, and the ICE servers both sides use. */
+  rtc?: {
+    cert_hash_sha256: string;
+    cert_hash_sig?: string;
+    browser_sig?: string;
+    mldsa_sig?: string;
+    ice_servers: string[];
+  };
 }
 
 /** The SHA-256 of a 0.49 host's browser certificate and of its ML-DSA-87 identity, hex. */
