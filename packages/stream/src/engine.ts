@@ -32,7 +32,8 @@ import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
-import { passFor, TooMany } from "./pass.ts";
+import { RtcCarrier } from "./carrier/rtc.ts";
+import { passFor, serverFetch, TooMany } from "./pass.ts";
 import { hostSaid, words } from "./words.ts";
 import { Redial } from "./session-end.ts";
 
@@ -66,8 +67,8 @@ const PAIR_REFUSED: Readonly<Record<number, () => string>> = {
 const NEVER_OPENED = -2;
 /** A close core reads as a lost link: the carrier failing, or a path too small for the stream. */
 const lostLink = (code: number): boolean => code < 0 || code === CLOSE.PATH_SHRANK;
-/** WebTransport, or a WebSocket through the page server's bridge. */
-type CarrierKind = "wt" | "ws";
+/** WebTransport, a WebSocket through the page server's bridge, or WebRTC to the host's own peer. */
+type CarrierKind = "wt" | "ws" | "rtc";
 /** The carrier that last opened for each origin, for the page's lifetime: a reconnect or a door's
  *  redirect does not wait out a dead WebTransport twice. Not persisted, so a laptop that leaves a
  *  UDP-blocked network tries UDP again on the next load. */
@@ -281,8 +282,11 @@ export interface EngineOptions {
    */
   readonly transportHost?: string;
   /** Pins the carrier, for a test harness: `wt` never falls back, `ws` dials the page server's
-   *  bridge straight away. Unset, the engine picks, and a player never has to. */
+   *  bridge straight away, `rtc` the host's WebRTC peer. Unset, the engine picks, and a player
+   *  never has to. */
   readonly carrier?: CarrierKind;
+  /** How long a WebRTC dial waits for a path and its channels, in seconds. */
+  readonly rtcWaitSecs?: number;
   /** This consumer draws `profile-locked` as a prompt and dials again with what was typed.
    *  Without it the host tells a locked profile's player to update instead. */
   readonly promptsUnlock?: boolean;
@@ -571,6 +575,21 @@ export class Engine {
       let later: pf.HostKeys | undefined;
       try {
         later = await pf.verify(this.plane, pin);
+        // The WebRTC peer's certificate, vouched for by the same keys. A missing signature
+        // reads as no attestation, and is refused.
+        const rtc = this.plane.rtc;
+        if (this.opts.carrier === "rtc" && rtc) {
+          await pf.verify(
+            {
+              ...this.plane,
+              cert_hash_sha256: rtc.cert_hash_sha256,
+              cert_hash_sig: rtc.cert_hash_sig ?? "",
+              browser_sig: rtc.browser_sig ?? "",
+              mldsa_sig: rtc.mldsa_sig ?? "",
+            },
+            pin,
+          );
+        }
       } catch (e) {
         // Refuse before dialling. A host that cannot prove it is the one we paired with may still
         // be reachable — that is exactly the case this exists to catch.
@@ -1258,6 +1277,7 @@ export class Engine {
     const port = this.seatPlane?.port ?? this.plane.port;
     const hash = this.seatPlane?.certHash ?? this.plane.cert_hash_sha256;
     const pin = this.opts.carrier;
+    if (pin === "rtc") return this.openCarrier("rtc", port, hash);
     // No plane address: a stranger outside the server's network, whom only the bridge carries.
     const wt =
       this.planeHost !== "" &&
@@ -1281,12 +1301,28 @@ export class Engine {
     const bridge = typeof this.target === "object" ? this.target?.bridge : undefined;
     const fallback = kind === "wt" && bridge && this.opts.carrier !== "wt" ? () => this.openCarrier("ws", port, hash) : null;
     this.fallback = fallback;
+    const rtc = this.plane?.rtc;
     const carrier =
       kind === "wt"
         ? new WtCarrier(this.feed, `https://${this.planeHost}:${port}/pf2`, hash)
-        : bridge
-          ? new WsCarrier(this.feed, bridgeUrl(bridge, port, hash), passFor(pf.hosts.fingerprint(origin)))
-          : null;
+        : kind === "rtc"
+          ? rtc
+            ? new RtcCarrier(
+                this.feed,
+                {
+                  signal: `${origin}/api/v1/webrtc`,
+                  certHash: rtc.cert_hash_sha256,
+                  iceServers: rtc.ice_servers,
+                  port,
+                  planeHash: hash,
+                  ...(this.opts.rtcWaitSecs ? { waitMs: this.opts.rtcWaitSecs * 1000 } : {}),
+                },
+                serverFetch(pf.hosts.fingerprint(origin) ?? undefined),
+              )
+            : null
+          : bridge
+            ? new WsCarrier(this.feed, bridgeUrl(bridge, port, hash), passFor(pf.hosts.fingerprint(origin)))
+            : null;
     let opening: Promise<void> | null = null;
     if (carrier) {
       this.mod.__pfCarrier = carrier;
@@ -1301,7 +1337,7 @@ export class Engine {
       if (fallback) return fallback();
       carrierHint.delete(origin);
       // No carrier at all is a browser without WebTransport and a target without the bridge.
-      const said = carrier && kind === "ws" ? words.browser_bridge_unopened() : words.browser_wt_refused();
+      const said = carrier && kind !== "wt" ? words.browser_bridge_unopened() : words.browser_wt_refused();
       return this.set({ kind: "error", origin, message: said });
     }
     if (fallback) this.silence = setTimeout(() => this.mod.__pfCarrier === carrier && fallback(), WT_SILENCE_MS);
@@ -1311,7 +1347,8 @@ export class Engine {
         this.fallback = null;
         carrierHint.set(origin, kind);
       },
-      () => this.onClosed(NEVER_OPENED, ""),
+      // A carrier a newer dial replaced fails into nothing.
+      () => this.mod.__pfCarrier === carrier && this.onClosed(NEVER_OPENED, ""),
     );
   }
 

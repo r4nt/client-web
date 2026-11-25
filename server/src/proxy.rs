@@ -247,7 +247,7 @@ fn upstream_url(
         .and_then(|rest| reqwest::Url::parse(&format!("https://{addr}:{port}/{rest}{query}")).ok())
         .ok_or((StatusCode::BAD_REQUEST, "not a path a host serves"))?;
     let (method, path) = (req.method().as_str(), url.path());
-    if open_route(method, path) {
+    if open_route(method, path) || offer(method, path) {
         return Ok(url);
     }
     let token = req.headers().contains_key(header::AUTHORIZATION);
@@ -262,6 +262,13 @@ fn upstream_url(
             "the page server does not relay this route",
         )),
     }
+}
+
+/// The host's WebRTC offer route: open, as the plane's hash is. The page checks the answer
+/// against the fingerprint the host's identity attests, so it needs no pinned connection here.
+/// Here until punktfunk-core's `OPEN_ROUTES` lists it.
+fn offer(method: &str, path: &str) -> bool {
+    method == "POST" && path == "/api/v1/webrtc"
 }
 
 /// An answer in the host's error shape, for a request that never reached one.
@@ -329,7 +336,9 @@ async fn relay(
 ) -> Response {
     let (parts, body) = req.into_parts();
     let token = parts.headers.contains_key(header::AUTHORIZATION);
-    let bound = token || !matches!(url.path(), "/api/v1/health" | "/api/v1/webtransport");
+    let bound = token
+        || !(matches!(url.path(), "/api/v1/health" | "/api/v1/webtransport")
+            || offer(parts.method.as_str(), url.path()));
     let pin = match (bound, paired_with(&parts.headers), pin) {
         (false, _, pin) => pin,
         (true, None, _) => return (StatusCode::BAD_REQUEST, RELOAD).into_response(),
@@ -440,7 +449,7 @@ async fn relay(
 }
 
 /// What a request without a device token may carry. A device exchange on an ML-DSA-87 key, the
-/// largest, is about 10 KiB of JSON.
+/// largest, is about 10 KiB of JSON. A WebRTC offer with every ICE candidate fits too.
 const OPEN_BODY: usize = 16 << 10;
 /// How long that body may take. A trickled one would hold a connection for nothing.
 const OPEN_BODY_TIME: Duration = Duration::from_secs(10);
@@ -564,6 +573,24 @@ mod tests {
             .header("authorization", "Bearer x")
             .header("pf-host", crate::hosts::hex(&fp));
         send(hosts, req.body(Body::empty()).unwrap()).await
+    }
+
+    /// The host's WebRTC offer route goes through untokened, and nothing else beside the open
+    /// four: a `GET`, or a path below it, stays refused.
+    #[test]
+    fn only_the_offer_route_joins_the_open_ones() {
+        assert!(super::offer("POST", "/api/v1/webrtc"));
+        for (method, path) in [
+            ("GET", "/api/v1/webrtc"),
+            ("POST", "/api/v1/webrtc/x"),
+            ("POST", "/api/v1/webrtcx"),
+        ] {
+            assert!(!super::offer(method, path), "{method} {path}");
+        }
+        assert!(
+            !super::open_route("POST", "/api/v1/webrtc"),
+            "core lists it now: drop `offer`"
+        );
     }
 
     /// The operator's list holds at any address, loopback included.
