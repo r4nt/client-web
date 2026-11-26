@@ -91,6 +91,7 @@ export interface PunktfunkModule {
    *  is not whole, -1 for a stream this page does not serve. */
   _pf_clip_head?(ptr: number, len: number, ask: number, out: number): number;
   _pf_session_codecs?(mask: number, hdr: number, preferred: number): void;
+  _pf_session_external_video?(on: number): void;
   _pf_session_audio?(channels: number): void;
   _pf_session_audio_layout?(out: number): number;
   _pf_mic_send?(ptr: number, len: number, seq: number, ptsNs: number): void;
