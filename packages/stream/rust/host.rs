@@ -250,11 +250,12 @@ pub extern "C" fn pf_console_pointer(kind: u32, x: f32, y: f32, dy: f32) -> i32 
 pub extern "C" fn pf_console_pad(buttons: u32, lx: i32, ly: i32) {
     let bit = |i: u32| buttons & (1 << i) != 0;
     let sample = MenuSample {
-        // The last is ☰, which opens the split screen map: the page plays one stream.
-        buttons: [bit(0), bit(1), bit(2), bit(3), bit(4), bit(5), false],
+        // The last two are ☰ (split-screen map) and Select: the page plays one stream.
+        buttons: [bit(0), bit(1), bit(2), bit(3), bit(4), bit(5), false, false],
         lx: lx.clamp(-32768, 32767) as i16,
         ly: ly.clamp(-32768, 32767) as i16,
         dpad: [bit(6), bit(7), bit(8), bit(9)],
+        triggers: [0; 2],
     };
     with_app((), |app| {
         let mut events = Vec::new();

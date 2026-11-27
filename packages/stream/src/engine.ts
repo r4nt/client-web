@@ -1068,10 +1068,20 @@ export class Engine {
     const panel = decodeStatsPanel(UTF8.decode(this.mod.HEAPU8.subarray(ptr, ptr + len)));
     // For a player who wonders why this stream is laggier than the network suggests. Compact has
     // no foot to say it in.
-    if (panel?.kind === "grid" && this.carrierKind === "ws") {
-      panel.notes.push({ role: "muted", text: words.browser_overlay_carrier_ws() });
+    if (panel?.kind === "grid") {
+      const path = this.pathLine();
+      if (path) panel.notes.push({ role: "muted", text: path });
     }
     return panel;
+  }
+
+  /** Which path the stream rides, for a player who wonders why it is laggier than the network
+   *  suggests: direct to an address, WebRTC, or the page server's bridge. */
+  private pathLine(): string | null {
+    if (this.carrierKind === "ws") return words.browser_overlay_carrier_ws();
+    if (this.carrierKind === "rtc") return words.browser_overlay_path_webrtc();
+    if (this.carrierKind === "wt" && this.address) return words.browser_overlay_path_direct({ address: this.address });
+    return null;
   }
 
   /** What the engine is currently tuned to. */
