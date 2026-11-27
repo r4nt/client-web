@@ -104,6 +104,8 @@ export class WtCarrier implements Carrier {
         ctl.write(new Uint8Array([0])).catch(() => {});
         void each(stream.readable, (bytes) => {
           if (this.wt === wt) this.feed.control(bytes);
+        }).then(() => {
+          if (this.wt === wt) this.feed.controlEnded?.();
         });
         // Rust sends its hello once the stream exists, not before: the host has nothing to reply on.
         this.feed.controlReady();
