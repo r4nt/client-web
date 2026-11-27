@@ -15,6 +15,8 @@ export interface Feed {
   transfer?(stream: Transfer): void;
   /** The control stream is open. */
   controlReady(): void;
+  /** The host ended the control stream, or the connection went under it. */
+  controlEnded?(): void;
   /** The session closed: the host's code and reason, or `-1` for a transport failure. */
   closed(code: number, reason: string): void;
 }
