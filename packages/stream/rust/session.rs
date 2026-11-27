@@ -990,7 +990,11 @@ pub extern "C" fn pf_session_pump() -> u32 {
             let drops = u64::from(crate::transport::pf_rx_dropped());
             // Live is the control stream's lifetime: its close resets the session.
             abr.tick(session, drops, |kbps| {
-                send(&SetBitrate { bitrate_kbps: kbps });
+                // `0` leaves the frame rate to the host's own thin-link rule.
+                send(&SetBitrate {
+                    bitrate_kbps: kbps,
+                    frame_divisor: 0,
+                });
                 true
             });
         }
