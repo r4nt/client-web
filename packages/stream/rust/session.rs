@@ -1103,8 +1103,10 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 drops,
                 asks,
                 |kbps| {
+                    // `0` leaves the frame rate to the host's own thin-link rule.
                     send(&SetBitrate {
                         bitrate_kbps: kbps,
+                        frame_divisor: 0,
                         // The bitrate driver's ask, not the player's pick.
                         by_user: None,
                     });
