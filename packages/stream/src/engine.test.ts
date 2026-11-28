@@ -1448,3 +1448,20 @@ test("a dial told to start on WebRTC opens it straight away, unpinned", () => {
   assert.deepEqual(dialled.slice(before), [], "no direct race");
   assert.deepEqual(reports.map((r) => [r.carrier, r.why]), [["rtc", "start"]]);
 });
+
+test("a watch whose measuring never ends is given up and said, and the next one runs", async () => {
+  const { engine } = streamingOver("hung-watch");
+  const reports = reportsOf(engine);
+  let calls = 0;
+  Object.assign(engine, { measurePaths: () => (calls++, new Promise(() => {})) });
+  const e = engine as unknown as { watchPath(now: number): void; watchedAt: number; movedAt: number; watching: boolean };
+  e.watchedAt = 0;
+  e.movedAt = 0;
+  (engine as unknown as { watchTimeoutMs: number }).watchTimeoutMs = 10;
+  e.watchPath(20_000);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(e.watching, false, "no longer out");
+  assert.deepEqual(reports.map((r) => [r.kind, r.current_ms, r.move_to]), [["watch", null, null]]);
+  e.watchPath(40_000);
+  assert.equal(calls, 2);
+});

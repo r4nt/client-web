@@ -403,6 +403,8 @@ const WATCH_RTC_EVERY = 3;
 const WATCH_RTC_ABOVE_MS = 30;
 /** How long a watch's direct race waits: its handshakes queue behind the stream's own video. */
 const WATCH_RACE_MS = 6000;
+/** How long a watch may measure before it is given up, and said as one that measured nothing. */
+const WATCH_TIMEOUT_MS = 20_000;
 /** How long the stream's clock probes are kept, and how few make a loaded round trip. A watch
  *  comes as soon as `WATCH_EARLY_MS` after the last when that round trip has doubled, by at
  *  least `QUEUE_MS`. */
@@ -590,6 +592,8 @@ export class Engine {
   /** When the last path watch started, whether one is out, and how many ran this stream. */
   private watchedAt = 0;
   private watching = false;
+  /** [`WATCH_TIMEOUT_MS`], which a test shortens. */
+  private watchTimeoutMs = WATCH_TIMEOUT_MS;
   private watches = 0;
   /** The current path's round trip at the last watch, the worse of idle and loaded. */
   private watchedMs: number | null = null;
@@ -2106,8 +2110,24 @@ export class Engine {
     const turn = this.watches++ % WATCH_RTC_EVERY === WATCH_RTC_EVERY - 1;
     const slow = Math.max(was ?? 0, loaded ?? 0) >= WATCH_RTC_ABOVE_MS;
     const webrtc = kind === "wt" && (turn || queued || slow);
-    void this.measurePaths(kind, webrtc)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((r) => (timer = setTimeout(() => r("late"), this.watchTimeoutMs)));
+    void Promise.race([this.measurePaths(kind, webrtc), late])
       .then((m) => {
+        if (m === "late") {
+          this.report({
+            kind: "watch",
+            carrier: kind,
+            current_ms: null,
+            loaded_ms: loaded,
+            direct: null,
+            direct_ms: null,
+            webrtc_ms: null,
+            move_to: null,
+            probes: [],
+          });
+          return;
+        }
         if (!m || this.mod.__pfCarrier !== carrier || this.state.kind !== "streaming") return;
         const options: { to: MoveTarget; ms: number }[] = [];
         if (m.direct && (kind !== "wt" || m.direct.host !== this.address)) {
@@ -2143,6 +2163,7 @@ export class Engine {
         }
       })
       .finally(() => {
+        clearTimeout(timer);
         this.watching = false;
       });
   }
