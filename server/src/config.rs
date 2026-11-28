@@ -20,6 +20,9 @@ pub struct Config {
     /// a Punktfunk host there, and the first time, its plane serves the same identity. A stranger's proofs are metered, 6 a minute each and 30 an hour
     /// together; whether an address answers is still visible to them.
     pub add_hosts: bool,
+    /// Carry a stream over a WebSocket where UDP can't reach the host. Off for a page behind a
+    /// tunnel or a CDN, which would then carry every frame: the page dials only the host itself.
+    pub bridge: bool,
     /// The built client (`apps/web/dist`).
     pub dist: PathBuf,
     /// Where pins and the self-signed certificate live across restarts.
@@ -75,6 +78,7 @@ impl Config {
             hosts: parse_hosts(&get("PUNKTFUNK_HOSTS").unwrap_or_default())?,
             discover: switch("DISCOVER", get("DISCOVER"))?,
             add_hosts: switch("ADD_HOSTS", get("ADD_HOSTS"))?,
+            bridge: switch("BRIDGE", get("BRIDGE"))?,
             dist: get("DIST_DIR").unwrap_or_else(|| "dist".into()).into(),
             data: get("DATA_DIR").unwrap_or_else(|| "data".into()).into(),
         })
@@ -211,6 +215,8 @@ mod tests {
             assert!(!c.add_hosts, "{off}");
         }
         assert!(Config::from_lookup(|k| (k == "DISCOVER").then(|| "maybe".into())).is_err());
+        let c = Config::from_lookup(|k| (k == "BRIDGE").then(|| "0".into())).unwrap();
+        assert!(!c.bridge && c.add_hosts, "BRIDGE alone");
     }
 
     #[test]
@@ -218,7 +224,7 @@ mod tests {
         let c = Config::from_lookup(|_| None).unwrap();
         assert_eq!(c.listen.port(), 8443);
         assert!(matches!(c.tls, Tls::SelfSigned));
-        assert!(c.discover && c.add_hosts && c.hosts.is_empty());
+        assert!(c.discover && c.add_hosts && c.bridge && c.hosts.is_empty());
         let off = Config::from_lookup(|k| (k == "TLS").then(|| "off".into())).unwrap();
         assert!(matches!(off.tls, Tls::Off));
     }
