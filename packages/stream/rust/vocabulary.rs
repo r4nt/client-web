@@ -89,10 +89,6 @@ const NOT_READ: &[u64] = &[
     reg::MSG_AUDIO_STATE,
     // The page does not say which player a pad is.
     reg::MSG_PAD_SLOTS,
-    // The host changes the shard size only on its UDP plane, never over WebTransport.
-    reg::MSG_SHARD_PAYLOAD_CHANGED,
-    // The answer to a clock probe, which the page never sends.
-    reg::MSG_CLOCK_ECHO,
     // The page has no start line yet.
     reg::MSG_START_STATUS,
     // Sent only under `FEATURE_LIVE_CAPS`, which the page does not offer.
@@ -200,7 +196,10 @@ mod tests {
     /// [`NOT_READ`], and none is both.
     #[test]
     fn the_page_reads_or_lists_every_frame_a_host_sends() {
-        let read = frames_read_in(include_str!("session.rs"));
+        let mut read = frames_read_in(include_str!("session.rs"));
+        read.extend(frames_read_in(include_str!("handover.rs")));
+        read.extend(frames_read_in(include_str!("shard.rs")));
+        read.extend(frames_read_in(include_str!("clock.rs")));
         for &(name, ty, _, reader) in FRAMES {
             let skipped = NOT_READ.contains(&ty);
             assert!(!(read.contains(&ty) && skipped), "{name}: read and listed");
