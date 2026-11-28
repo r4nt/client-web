@@ -20,6 +20,15 @@ export function directHosts(own: string, published: readonly string[], remembere
 /** How many pings time a path, and how long each waits for its echo. */
 export const PINGS = 5;
 export const PING_WAIT_MS = 500;
+/** How long a winner's stats may take to read. */
+const STATS_MS = 1000;
+
+/** `p`, or `null` once `ms` has passed without it. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
 
 /** The winner of a race: its host, how long its handshake took, and its round trip: the lowest
  *  of its pings, else what the connection measured, else half the handshake (`rttBy`). */
@@ -53,7 +62,11 @@ export async function pingWt(wt: WebTransport, n = PINGS, waitMs = PING_WAIT_MS)
     for (let i = 0; i < n; i++) {
       const ping = new Uint8Array([0x70, 0x66, 0x70, 0x67, i >> 24, i >> 16, i >> 8, i]);
       const sent = performance.now();
-      await writer.write(ping);
+      // A send the browser holds counts as a ping that never came back.
+      if ((await within(writer.write(ping).then(() => true), waitMs)) !== true) {
+        if (best === null) return null;
+        break;
+      }
       const deadline = sent + waitMs;
       for (;;) {
         const left = deadline - performance.now();
@@ -76,8 +89,12 @@ export async function pingWt(wt: WebTransport, n = PINGS, waitMs = PING_WAIT_MS)
   } catch {
     // A connection that closed mid-ping: what came back before stands.
   } finally {
-    reader.releaseLock();
-    writer.releaseLock();
+    try {
+      reader.releaseLock();
+      writer.releaseLock();
+    } catch {
+      // A send still held: the probe is closed after the race all the same.
+    }
   }
   return best;
 }
@@ -165,8 +182,9 @@ export function raceWebTransport(
           if (done) return;
           opened = true;
           told(host, ms, "open");
-          const pinged = await (opts.ping ?? pingWt)(wt);
-          const stats = pinged === null ? await measuredRtt(wt) : null;
+          // Each step bounded: an opened probe holds the race past its deadline.
+          const pinged = await within((opts.ping ?? pingWt)(wt), (PINGS + 1) * PING_WAIT_MS);
+          const stats = pinged === null ? await within(measuredRtt(wt), STATS_MS) : null;
           finish(
             pinged !== null
               ? { host, ms, rtt: pinged, rttBy: "ping" }
