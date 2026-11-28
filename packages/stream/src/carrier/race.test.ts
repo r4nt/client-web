@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { directHosts, pingWt, raceWebTransport } from "./race.ts";
+import { directHosts, PING_WAIT_MS, PINGS, pingWt, raceWebTransport } from "./race.ts";
 
 test("the hosts to try: the remembered one, the page's own, then the host's, each once", () => {
   assert.deepEqual(directHosts("pf.example", ["192.168.1.21", "100.64.1.2", "2001:db8::21"], null), [
@@ -145,4 +145,27 @@ test("a probe that opens just before the deadline still wins while its pings are
   await new Promise((r) => setImmediate(r));
   t.mock.timers.tick(100);
   assert.deepEqual(await won, { host: "late", ms: 2990, rtt: 7, rttBy: "stats" });
+});
+
+test("a ping whose send never completes gives up in its wait, as one never echoed does", async () => {
+  const stuck = {
+    datagrams: {
+      readable: new ReadableStream<Uint8Array>(),
+      writable: new WritableStream<Uint8Array>({ write: () => new Promise<void>(() => {}) }),
+    },
+  } as unknown as WebTransport;
+  const t0 = Date.now();
+  assert.equal(await pingWt(stuck, 3, 30), null);
+  assert.ok(Date.now() - t0 < 500, "not held by the send");
+});
+
+test("a race whose winner's timing never ends still finishes, on what the handshake said", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const WT = fakeTransport({ stuck: { open: true, ms: 40 } }, [], []);
+  const won = raceWebTransport(["stuck"], 1, "00".repeat(32), { WT, timeoutMs: 3000, ping: () => new Promise(() => {}) });
+  t.mock.timers.tick(40);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((PINGS + 1) * PING_WAIT_MS);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(await won, { host: "stuck", ms: 40, rtt: 20, rttBy: "handshake" });
 });
