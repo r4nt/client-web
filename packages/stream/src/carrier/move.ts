@@ -7,8 +7,9 @@
 
 import type { Feed } from "./feed.ts";
 
-/** How long the host has to answer a handover, and how long the old control stream may take to
- *  end once it has. The old one is lost if it never ends: the session reads on from the new. */
+/** How long the host has to answer a handover, from the new connection's control stream, and
+ *  how long the old control stream may take to end once it has. The old one is lost if it never
+ *  ends: the session reads on from the new. */
 export const ASK_MS = 5000;
 export const OLD_END_MS = 2000;
 
@@ -58,7 +59,8 @@ export class Retirable implements Feed {
 
 type Phase = "asking" | "moved" | "adopted" | "failed";
 
-/** One move. `done` is `true` once the host has the session on the new connection. */
+/** One move. `done` is `true` once the host has the session on the new connection. How long
+ *  the new connection may take to open is the caller's to bound. */
 export class Move {
   readonly done: Promise<boolean>;
   /** The new carrier's feed, retirable in its turn. */
@@ -67,20 +69,20 @@ export class Move {
   private held: Uint8Array[] = [];
   private oldGone = false;
   private settle!: (moved: boolean) => void;
-  private timer: ReturnType<typeof setTimeout>;
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly session: Feed,
     private readonly wasm: MoveWasm,
   ) {
     this.done = new Promise((resolve) => (this.settle = resolve));
-    this.timer = setTimeout(() => this.fail(), ASK_MS);
     this.feed = new Retirable({
       datagram: (b) => session.datagram(b),
       control: (b) => this.control(b),
       uni: (b) => (this.phase === "asking" ? this.fail() : session.uni(b)),
       controlReady: () => {
-        if (!this.wasm.begin()) this.fail();
+        if (!this.wasm.begin()) return this.fail();
+        if (this.phase === "asking") this.timer = setTimeout(() => this.fail(), ASK_MS);
       },
       controlEnded: () => session.controlEnded?.(),
       closed: (code, reason) => (this.phase === "asking" ? this.fail() : session.closed(code, reason)),

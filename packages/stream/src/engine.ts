@@ -31,10 +31,10 @@ import { deviceName, tizen } from "./platform.ts";
 import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
-import { Move, Retirable } from "./carrier/move.ts";
+import { ASK_MS, Move, Retirable } from "./carrier/move.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { RtcCarrier, type RtpTotals, rtpTotals, rtpWindow } from "./carrier/rtc.ts";
-import { directHosts, pingWt, type Probe, RACE_MS, raceWebTransport, type Won } from "./carrier/race.ts";
+import { directHosts, pingWt, type Probe, RACE_MS, raceWebTransport, within, type Won } from "./carrier/race.ts";
 import { passFor, serverFetch, TooMany } from "./pass.ts";
 import { launchNotice, words } from "./words.ts";
 
@@ -383,6 +383,13 @@ const WATCH_RACE_MS = 6000;
 const WATCH_TIMEOUT_MS = 20_000;
 /** How long a dial told to start direct races for it: a relayed path's handshake can take 5 s. */
 const START_RACE_MS = 6000;
+/** How long a move after a lost connection looks for a path: inside the 10 s the host keeps
+ *  the session for a handover. */
+export const LOST_MS = 9000;
+/** How long a move's new connection may take to open: WebRTC's gathering alone may take 8 s. */
+export const MOVE_OPEN_MS = 12_000;
+/** The pause between a lost connection's races. */
+const RETRY_MS = 500;
 /** How long the stream's clock probes are kept, and how few make a loaded round trip. A watch
  *  comes as soon as `WATCH_EARLY_MS` after the last when that round trip has doubled, by at
  *  least `QUEUE_MS`. */
@@ -2117,8 +2124,10 @@ export class Engine {
 
   /**
    * Move the running stream to a fresh connection, as the host's handover: the session, its
-   * display and its game go on. A lost or quiet stream moves to the fastest direct path; a
-   * watch's move goes to `target`. `false` when no path answers or the host moved nothing.
+   * display and its game go on. A lost or quiet stream moves to the fastest direct path, else
+   * the host's WebRTC peer, and a lost one keeps looking for [`LOST_MS`]; a watch's move goes
+   * to `target`. Each new connection has [`MOVE_OPEN_MS`] to open. `false` when no path
+   * answers or the host moved nothing.
    */
   private move(why: MoveWhy, target?: MoveTarget): Promise<boolean> {
     if (this.moving) return this.moving;
@@ -2139,18 +2148,16 @@ export class Engine {
       this.report({ kind: "move", why, from_carrier: fromKind, from: was, to_carrier: to?.kind ?? null, to: host, probes, ms, outcome });
       return outcome === "moved";
     };
-    const run = async (): Promise<boolean> => {
-      let to = target;
-      if (!to) {
-        const hosts = directHosts(this.planeHost ?? "", this.direct, this.address);
-        const won = await raceWebTransport(hosts, plane.port, plane.hash, {
-          onProbe: (p) => probes.push(p),
-          ping: (wt) => this.pingPath(wt),
-        });
-        if (!won) return told("no-path", null);
-        to = { kind: "wt", host: won.host };
-      }
-      if (this.origin !== origin || mod.__pfCarrier !== old) return told("gone", to);
+    type Outcome = "moved" | "no-path" | "not-taken" | "gone";
+    // A lost connection's session waits at the host: the move looks until that wait is spent.
+    let spent = why !== "lost";
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const grace = new Promise<null>((r) => {
+      if (!spent) graceTimer = setTimeout(() => ((spent = true), r(null)), LOST_MS);
+    });
+    /** One try onto `to`: its connection opened, within limits, and the host's answer. */
+    const attempt = async (to: MoveTarget): Promise<Outcome> => {
+      if (this.origin !== origin || mod.__pfCarrier !== old) return "gone";
       const move = new Move(this.feed, {
         begin: () => mod._pf_handover_begin() === 1,
         recv: (bytes) => {
@@ -2164,18 +2171,20 @@ export class Engine {
         cancel: () => mod._pf_handover_cancel(),
       });
       const next = this.openMove(to, plane.port, plane.hash, move.feed);
-      if (!next) return told("no-path", null);
+      if (!next) return "no-path";
       mod.__pfHandover = next;
-      try {
-        await next.open();
-      } catch {
-        move.fail();
-      }
-      const moved = await move.done;
+      const open = next.open().then(
+        () => true,
+        () => false,
+      );
+      const opened = await Promise.race([within(open, MOVE_OPEN_MS), grace]);
+      if (!opened) move.fail();
+      // Once open, the move's own clock bounds the host's answer; this is the backstop.
+      const moved = (await within(move.done, 2 * ASK_MS)) ?? (move.fail(), false);
       if (mod.__pfHandover === next) mod.__pfHandover = undefined;
       if (!moved || this.origin !== origin || mod.__pfCarrier !== old) {
         next.close();
-        return told(moved ? "gone" : "not-taken", to);
+        return moved ? "gone" : "not-taken";
       }
       from.retire(move);
       mod.__pfCarrier = next;
@@ -2204,11 +2213,35 @@ export class Engine {
       }
       // The host closes the old connection once its control stream ends; this is the backstop.
       setTimeout(() => old.close(), 10_000);
-      return told("moved", to);
+      return "moved";
+    };
+    const run = async (): Promise<boolean> => {
+      if (target) return told(await attempt(target), target);
+      // No target: the fastest direct path, else the host's WebRTC peer, raced again while a
+      // lost connection's wait lasts, as a phone's new network comes up.
+      let last: { outcome: Outcome; to: MoveTarget | null } = { outcome: "no-path", to: null };
+      let rtcTried = false;
+      do {
+        const hosts = directHosts(this.planeHost ?? "", this.direct, this.address);
+        const won = await raceWebTransport(hosts, plane.port, plane.hash, {
+          onProbe: (p) => probes.push(p),
+          ping: (wt) => this.pingPath(wt),
+        });
+        const to: MoveTarget | null = won ? { kind: "wt", host: won.host } : !rtcTried && this.plane?.rtc ? { kind: "rtc" } : null;
+        if (to?.kind === "rtc") rtcTried = true;
+        if (to) {
+          last = { outcome: await attempt(to), to };
+          if (last.outcome === "moved" || last.outcome === "gone") break;
+        }
+        // Addresses that refuse at once are tried again after a pause, not in a spin.
+        if (!spent) await Promise.race([grace, new Promise((r) => setTimeout(r, RETRY_MS))]);
+      } while (!spent && this.origin === origin && mod.__pfCarrier === old);
+      return told(last.outcome, last.to);
     };
     this.moving = run()
       .catch(() => false)
       .finally(() => {
+        clearTimeout(graceTimer);
         this.moving = null;
       });
     return this.moving;

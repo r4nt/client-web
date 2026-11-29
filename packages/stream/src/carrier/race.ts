@@ -24,7 +24,7 @@ export const PING_WAIT_MS = 500;
 const STATS_MS = 1000;
 
 /** `p`, or `null` once `ms` has passed without it. */
-function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+export function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)));
   return Promise.race([p, late]).finally(() => clearTimeout(timer));

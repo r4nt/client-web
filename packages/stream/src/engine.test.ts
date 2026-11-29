@@ -101,7 +101,7 @@ const flush = () => new Promise((r) => setImmediate(r));
 const flushMocked = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 };
-const { Engine } = await import("./engine.ts");
+const { Engine, LOST_MS, MOVE_OPEN_MS } = await import("./engine.ts");
 
 const ORIGIN = "https://192.168.1.21:47990";
 const DENIED = 0x64;
@@ -737,16 +737,75 @@ test("a stream whose connection is lost moves to a new one and streams on", asyn
   );
 });
 
-test("a lost stream with no path to move to ends as lost", async (t) => {
+/** Ticks `ms` of mocked time in half seconds, letting promises run between them. */
+async function ticked(t: TestContext, ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 500) {
+    t.mock.timers.tick(Math.min(500, left));
+    await flushMocked();
+  }
+}
+
+test("a lost stream with no path to move to ends as lost, once the host's grace is spent", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { engine, mod } = streamingOver("nowhere");
   const reports = reportsOf(engine);
   close(mod, -1);
   assert.equal(engine.current.kind, "streaming", "a move is tried first");
-  t.mock.timers.tick(3000);
-  await flushMocked();
+  await ticked(t, 3000);
+  assert.equal(engine.current.kind, "streaming", "one race's miss is no end");
+  await ticked(t, LOST_MS);
   assert.deepEqual(reports.map((r) => [r.why, r.to, r.outcome]), [["lost", null, "no-path"]]);
   assert.deepEqual(engine.current, { kind: "error", origin: "https://page.example/h/nowhere", message: "the connection was lost" });
+});
+
+test("a lost stream races again until a path answers, as a phone's new network comes up", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.after(() => opens.clear());
+  const { engine, mod, made } = streamingOver("late-path");
+  Object.assign(engine, { direct: ["100.64.7.31"], address: "192.168.1.31", pingPath: async () => 40 });
+  const reports = reportsOf(engine);
+  close(mod, -1);
+  await ticked(t, 3500);
+  assert.deepEqual(made, [], "nothing answered the first race");
+  opens.add("100.64.7.31");
+  await ticked(t, 3500);
+  assert.equal(await (engine as unknown as { moving: Promise<boolean> | null }).moving, null);
+  assert.deepEqual(made, ["100.64.7.31"]);
+  assert.equal(engine.current.kind, "streaming");
+  assert.deepEqual(reports.map((r) => [r.why, r.to_carrier, r.to, r.outcome]), [["lost", "wt", "100.64.7.31", "moved"]]);
+});
+
+test("a lost stream with no direct path moves onto the host's WebRTC peer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { engine, mod, made } = streamingOver("lost-to-rtc");
+  Object.assign(engine, {
+    direct: ["100.64.7.32"],
+    address: "192.168.1.32",
+    plane: { port: 9778, cert_hash_sha256: "00".repeat(32), rtc: { cert_hash_sha256: "11".repeat(32), ice_servers: [] } },
+  });
+  const reports = reportsOf(engine);
+  close(mod, -1);
+  await ticked(t, 4000);
+  assert.deepEqual(made, ["rtc"]);
+  assert.equal(engine.current.kind, "streaming");
+  assert.equal((engine as unknown as { carrierKind: string }).carrierKind, "rtc");
+  assert.deepEqual(reports.map((r) => [r.why, r.to_carrier, r.outcome]), [["lost", "rtc", "moved"]]);
+});
+
+test("a move whose new connection never opens is given up, and the next move can run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { engine, mod } = streamingOver("hung-open");
+  let closed = 0;
+  Object.assign(engine, { openMove: () => ({ open: () => new Promise<never>(() => {}), close: () => closed++ }) });
+  const reports = reportsOf(engine);
+  const e = engine as unknown as { move(why: string, to?: object): Promise<boolean>; moving: Promise<boolean> | null };
+  const moved = e.move("better", { kind: "rtc" });
+  await ticked(t, MOVE_OPEN_MS);
+  assert.equal(await moved, false);
+  assert.equal(e.moving, null, "no move holds the next");
+  assert.equal(closed, 1, "the unopened connection is closed");
+  assert.notEqual(mod.__pfCarrier, undefined, "the stream stays where it was");
+  assert.deepEqual(reports.map((r) => [r.why, r.to_carrier, r.outcome]), [["better", "rtc", "not-taken"]]);
 });
 
 test("a quiet stream moves once, and again only after datagrams came back or a retry's wait", () => {
@@ -1118,14 +1177,6 @@ test("a dial told to start direct opens no WebRTC beside its race, and a pinned 
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(pinned.moves, [], "a pin holds");
 });
-
-/** Ticks `ms` of mocked time in half seconds, letting promises run between them. */
-async function ticked(t: TestContext, ms: number): Promise<void> {
-  for (let left = ms; left > 0; left -= 500) {
-    t.mock.timers.tick(Math.min(500, left));
-    await flushMocked();
-  }
-}
 
 test("a dial told to start direct waits longer for it, as a relayed path opens slowly", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
