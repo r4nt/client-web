@@ -1048,6 +1048,34 @@ test("a path left for its queue is not moved back to on an idle ping, for a whil
   assert.equal(w.moves.length, 1, "its idle 40 ms is not what it gave under load");
 });
 
+test("a path left for its queue again counts so twice as long", async () => {
+  const queued = { current: 74, direct: { host: "192.168.1.21", ms: 74 }, webrtc: 70 };
+  const w = await watched("left-twice", "wt", queued, 300);
+  assert.equal(w.moves.length, 1);
+  const engine = w.engine as unknown as { carrierKind: string; address: string | null };
+  // Back on the direct path, and left for its queue once more.
+  const second = 200_000;
+  Object.assign(w.engine, { carrierKind: "wt", address: "192.168.1.21", measurePaths: async () => queued });
+  w.e.watchedAt = 0;
+  w.e.movedAt = 0;
+  for (let t = second - 5000; t < second; t += 1000) w.e.onClockEcho(t - 300, t);
+  w.e.watchPath(second);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.moves.length, 2);
+  const idle = async (at: number) => {
+    Object.assign(engine, { carrierKind: "rtc", address: null });
+    Object.assign(w.engine, { measurePaths: async () => ({ current: 70, direct: { host: "192.168.1.21", ms: 40 }, webrtc: null }) });
+    w.e.watchedAt = 0;
+    w.e.movedAt = 0;
+    w.e.watchPath(at);
+    await new Promise((r) => setImmediate(r));
+  };
+  await idle(second + 125_000);
+  assert.equal(w.moves.length, 2, "two minutes are not its while any more");
+  await idle(second + 245_000);
+  assert.equal(w.moves.length, 3, "four are");
+});
+
 test("a sudden queue brings the next watch forward", async () => {
   const w = await watched("burst", "wt", { current: 74, direct: { host: "192.168.1.21", ms: 74 }, webrtc: 200 }, null);
   assert.equal(w.moves.length, 0);
