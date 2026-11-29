@@ -169,3 +169,44 @@ test("a race whose winner's timing never ends still finishes, on what the handsh
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(await won, { host: "stuck", ms: 40, rtt: 20, rttBy: "handshake" });
 });
+
+test("a race for the fastest times every path that opens, and the lowest round trip wins", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const WT = fakeTransport(
+    {
+      "100.64.1.2": { open: true, ms: 10, rtt: { minRtt: 80 } },
+      "192.168.1.21": { open: true, ms: 50, rtt: { minRtt: 4 } },
+      "203.0.113.9": { open: false, ms: 10_000 },
+    },
+    [],
+    [],
+  );
+  const hosts = ["100.64.1.2", "192.168.1.21", "203.0.113.9"];
+  const opts = { WT, staggerMs: 250, timeoutMs: 3000, ping: async () => null };
+  const timed: string[] = [];
+  const fastest = raceWebTransport(hosts, 1, "00".repeat(32), {
+    ...opts,
+    fastest: true,
+    onTimed: (w) => timed.push(`${w.host}=${w.rtt}`),
+  });
+  for (let i = 0; i < 300; i++) {
+    t.mock.timers.tick(10);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.deepEqual(await fastest, { host: "192.168.1.21", ms: 50, rtt: 4, rttBy: "stats" }, "the LAN, though the relayed path opened first");
+  assert.deepEqual(timed, ["100.64.1.2=80", "192.168.1.21=4"], "each path that opened is heard");
+
+  const first = raceWebTransport(hosts, 1, "00".repeat(32), opts);
+  t.mock.timers.tick(10);
+  for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+  assert.equal((await first)?.host, "100.64.1.2", "a dial takes the first to open");
+});
+
+test("a race for the fastest with none open by its deadline is no path", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const WT = fakeTransport({ a: { open: false, ms: 10 }, b: { open: false, ms: 10_000 } }, [], []);
+  const none = raceWebTransport(["a", "b"], 1, "00".repeat(32), { WT, timeoutMs: 3000, fastest: true });
+  t.mock.timers.tick(3000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(await none, null);
+});

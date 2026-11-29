@@ -120,8 +120,10 @@ async function measuredRtt(wt: WebTransport): Promise<number | null> {
 
 /** The first of `hosts` whose plane at `port`, pinned to `certHash`, completes a handshake
  *  within `timeoutMs`, each started `staggerMs` after the last or at once after a refusal.
- *  `null` when none does. Every probe is closed before this returns; `onProbe` hears how each
- *  dialled one ended. */
+ *  `null` when none does. With `fastest`, every host that opens within `timeoutMs` is timed and
+ *  the lowest round trip wins, each heard by `onTimed`: a running stream's watch, which compares
+ *  paths, not a dial, which wants the first. Every probe is closed before this returns;
+ *  `onProbe` hears how each dialled one ended. */
 export function raceWebTransport(
   hosts: readonly string[],
   port: number,
@@ -132,6 +134,8 @@ export function raceWebTransport(
     timeoutMs?: number;
     onProbe?: (p: Probe) => void;
     ping?: (wt: WebTransport) => Promise<number | null>;
+    fastest?: boolean;
+    onTimed?: (w: Won) => void;
   } = {},
 ): Promise<Won | null> {
   const WT = opts.WT ?? globalThis.WebTransport;
@@ -158,10 +162,24 @@ export function raceWebTransport(
     };
     // A probe that opened is timing its path: the deadline no longer ends the race.
     let opened = false;
-    const deadline = setTimeout(() => opened || finish(null), opts.timeoutMs ?? RACE_MS);
+    // A race for the fastest: the paths timed, how many are being timed, and whether the
+    // deadline has passed. It ends once nothing is left to hear from.
+    const timed: Won[] = [];
+    let timing = 0;
+    let expired = false;
+    const fastest = () => timed.reduce<Won | null>((a, w) => (a && a.rtt <= w.rtt ? a : w), null);
+    const settle = () => {
+      if (timing === 0 && (expired || (next >= hosts.length && out.size === 0))) finish(fastest());
+    };
+    const deadline = setTimeout(() => {
+      if (!opts.fastest) return opened || finish(null);
+      expired = true;
+      clearTimeout(timer);
+      settle();
+    }, opts.timeoutMs ?? RACE_MS);
     const start = () => {
       clearTimeout(timer);
-      if (done || next >= hosts.length) return;
+      if (done || expired || next >= hosts.length) return;
       const host = hosts[next++]!;
       const started = Date.now();
       let wt: WebTransport;
@@ -181,17 +199,23 @@ export function raceWebTransport(
           const ms = Date.now() - started;
           if (done) return;
           opened = true;
+          timing++;
           told(host, ms, "open");
           // Each step bounded: an opened probe holds the race past its deadline.
           const pinged = await within((opts.ping ?? pingWt)(wt), (PINGS + 1) * PING_WAIT_MS);
           const stats = pinged === null ? await within(measuredRtt(wt), STATS_MS) : null;
-          finish(
+          const won: Won =
             pinged !== null
               ? { host, ms, rtt: pinged, rttBy: "ping" }
               : stats !== null
                 ? { host, ms, rtt: stats, rttBy: "stats" }
-                : { host, ms, rtt: ms / 2, rttBy: "handshake" },
-          );
+                : { host, ms, rtt: ms / 2, rttBy: "handshake" };
+          timing--;
+          if (!opts.fastest) return finish(won);
+          if (done) return;
+          timed.push(won);
+          opts.onTimed?.(won);
+          settle();
         },
         () => {
           if (done) return;
@@ -205,6 +229,7 @@ export function raceWebTransport(
     const refused = () => {
       if (++failed === hosts.length) return finish(null);
       start();
+      if (opts.fastest) settle();
     };
     start();
   }).finally(() => {
