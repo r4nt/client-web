@@ -69,6 +69,15 @@ test("an old stream that never ends is given up after a while", async (t) => {
   assert.deepEqual(s.got, ["ctl 3"]);
 });
 
+test("the host's answer is timed from the new connection's control stream, not from its dial", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const move = new Move(session().feed, wasm([1]).w);
+  t.mock.timers.tick(ASK_MS * 2);
+  move.feed.controlReady();
+  move.feed.control(b(1));
+  assert.equal(await move.done, true, "a slow WebRTC open is no refusal");
+});
+
 test("a refusal, no answer, no session or a close before the ack moves nothing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const refused = new Move(session().feed, wasm([-1]).w);
@@ -77,9 +86,10 @@ test("a refusal, no answer, no session or a close before the ack moves nothing",
 
   const silent = wasm([]);
   const unanswered = new Move(session().feed, silent.w);
+  unanswered.feed.controlReady();
   t.mock.timers.tick(ASK_MS);
   assert.equal(await unanswered.done, false);
-  assert.deepEqual(silent.calls, ["cancel"]);
+  assert.deepEqual(silent.calls, ["begin", "cancel"]);
 
   const none = new Move(session().feed, wasm([], false).w);
   none.feed.controlReady();
