@@ -443,8 +443,11 @@ const LOADED_MS = 10_000;
 const LOADED_MIN = 3;
 const WATCH_EARLY_MS = 5000;
 const QUEUE_MS = 50;
-/** A path left for being slow counts, for this long, as slow as it was when it was left. */
+/** A path left for being slow counts, for this long, as slow as it was when it was left. Each
+ *  time the stream leaves it again the while doubles, up to `LEFT_MAX_MS`: a path judged on its
+ *  idle ping once its while is over can win the stream back, and lose it again under load. */
 const LEFT_MS = 120_000;
+const LEFT_MAX_MS = 32 * 60_000;
 
 export interface EngineOptions {
   /** The lower canvas: decoded video goes here and nowhere else. */
@@ -630,8 +633,8 @@ export class Engine {
   private watchedMs: number | null = null;
   /** The stream's clock probes: when each echo came, and its round trip. */
   private echoes: { at: number; ms: number }[] = [];
-  /** Paths left for a faster one: how slow each was, and when. */
-  private left = new Map<string, { ms: number; at: number }>();
+  /** Paths left for a faster one: how slow each was, when, and how long it counts so. */
+  private left = new Map<string, { ms: number; at: number; forMs: number }>();
   /** The RTP track's frame count as the stall watch last saw it, and when it last moved. */
   private rtpFrames = -1;
   private rtpFramesAt = 0;
@@ -2170,7 +2173,7 @@ export class Engine {
         // A path left for being slow is as slow as it was then, whatever its idle ping says.
         for (const o of options) {
           const l = this.left.get(pathKey(o.to));
-          if (l && now - l.at < LEFT_MS) o.ms = Math.max(o.ms, l.ms);
+          if (l && now - l.at < l.forMs) o.ms = Math.max(o.ms, l.ms);
         }
         const best = options.sort((a, b) => a.ms - b.ms)[0];
         // The path the stream rides, as slow as it is under load.
@@ -2191,7 +2194,9 @@ export class Engine {
         });
         if (better && cur !== null) {
           const here: MoveTarget = kind === "rtc" ? { kind: "rtc" } : { kind: "wt", host: this.address ?? "" };
-          this.left.set(pathKey(here), { ms: cur, at: now });
+          const again = this.left.get(pathKey(here));
+          const forMs = again ? Math.min(2 * again.forMs, LEFT_MAX_MS) : LEFT_MS;
+          this.left.set(pathKey(here), { ms: cur, at: now, forMs });
           void this.move("better", better.to);
         }
       })
