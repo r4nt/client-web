@@ -1432,6 +1432,35 @@ test("a dial told to start direct opens no WebRTC beside its race, and a pinned 
   assert.deepEqual(pinned.moves, [], "a pin holds");
 });
 
+/** Ticks `ms` of mocked time in half seconds, letting promises run between them. */
+async function ticked(t: TestContext, ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 500) {
+    t.mock.timers.tick(Math.min(500, left));
+    await flushMocked();
+  }
+}
+
+test("a dial told to start direct waits longer for it, as a relayed path opens slowly", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.after(() => (opens.clear(), openAfter.clear()));
+  const { engine } = engineIn("ready", "w/abc", "https://page.example/h/start-slow");
+  Object.assign(engine, {
+    planeHost: "",
+    direct: ["100.64.0.33"],
+    pingPath: async () => 80,
+    opts: { ...(engine as unknown as { opts: object }).opts, startOn: "wt" },
+  });
+  opens.add("100.64.0.33");
+  opened.clear();
+  openAfter.set("100.64.0.33", 4500);
+  const reports = reportsOf(engine);
+  const before = dialled.length;
+  engine.startStream({ width: 1280, height: 720 });
+  await ticked(t, 5000);
+  assert.ok(dialled.slice(before).includes("https://100.64.0.33:9778/pf2"), "4.5 s, past a dial's 3");
+  assert.deepEqual(reports.map((r) => [r.carrier, r.why]), [["wt", "direct"]]);
+});
+
 test("a dial told to start on WebRTC opens it straight away, unpinned", () => {
   const { engine } = engineIn("ready", undefined, "https://page.example/h/start-rtc");
   const reports = reportsOf(engine);

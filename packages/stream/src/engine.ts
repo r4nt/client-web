@@ -34,7 +34,7 @@ import { WtCarrier } from "./carrier/wt.ts";
 import { Move, Retirable } from "./carrier/move.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { RtcCarrier, type RtpTotals, rtpTotals, rtpWindow } from "./carrier/rtc.ts";
-import { directHosts, pingWt, type Probe, raceWebTransport, type Won } from "./carrier/race.ts";
+import { directHosts, pingWt, type Probe, RACE_MS, raceWebTransport, type Won } from "./carrier/race.ts";
 import { passFor, serverFetch, TooMany } from "./pass.ts";
 import { hostSaid, words } from "./words.ts";
 import { Redial } from "./session-end.ts";
@@ -405,6 +405,8 @@ const WATCH_RTC_ABOVE_MS = 30;
 const WATCH_RACE_MS = 6000;
 /** How long a watch may measure before it is given up, and said as one that measured nothing. */
 const WATCH_TIMEOUT_MS = 20_000;
+/** How long a dial told to start direct races for it: a relayed path's handshake can take 5 s. */
+const START_RACE_MS = 6000;
 /** How long the stream's clock probes are kept, and how few make a loaded round trip. A watch
  *  comes as soon as `WATCH_EARLY_MS` after the last when that round trip has doubled, by at
  *  least `QUEUE_MS`. */
@@ -1587,7 +1589,9 @@ export class Engine {
       this.choice.skipped = skipped;
       return rtc ? this.settleRtc(dial, origin, port, hash, rtc, null) : this.afterDirect(port, hash);
     }
-    void raceWebTransport(hosts, port, hash, { onProbe: (p) => probes.push(p), ping: (wt) => this.pingPath(wt) }).then((won) => {
+    const timeoutMs = this.opts.startOn === "wt" ? START_RACE_MS : RACE_MS;
+    const racing = { timeoutMs, onProbe: (p: Probe) => probes.push(p), ping: (wt: WebTransport) => this.pingPath(wt) };
+    void raceWebTransport(hosts, port, hash, racing).then((won) => {
       if (this.dials !== dial || this.origin !== origin) return rtc?.drop();
       if (won) addressHint.set(origin, won.host);
       else addressHint.delete(origin);
