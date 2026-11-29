@@ -1545,3 +1545,14 @@ test("a watch whose measuring never ends is given up and said, and the next one 
   e.watchPath(40_000);
   assert.equal(calls, 2);
 });
+
+test("a watch's WebRTC probe that never opens is given up in its time, and closed", async () => {
+  const { timeRtcProbe } = await import("./engine.ts");
+  let closed = 0;
+  const probe = (open: () => Promise<void>) => ({ open, pingRtt: async () => 31, close: () => void closed++ });
+  assert.equal(await timeRtcProbe(probe(() => new Promise(() => {})), 20), null, "an offer that never comes back");
+  assert.equal(closed, 1);
+  assert.equal(await timeRtcProbe(probe(async () => {}), 20), 31);
+  assert.equal(await timeRtcProbe(probe(async () => Promise.reject(new Error("no"))), 20), null);
+  assert.equal(closed, 3, "closed every time");
+});

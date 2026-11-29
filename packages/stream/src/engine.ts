@@ -92,6 +92,25 @@ const RETRY_MOVE_MS = 5000;
 const RTC_FASTER = 0.2;
 const RTC_FASTER_MS = 10;
 
+/** `probe`'s round trip once it opens and answers its pings within `ms`, `null` when it doesn't.
+ *  Closed either way. */
+export async function timeRtcProbe(
+  probe: Pick<RtcCarrier, "open" | "pingRtt" | "close">,
+  ms: number,
+): Promise<number | null> {
+  try {
+    return await within(
+      probe.open().then(() => probe.pingRtt()),
+      ms,
+    );
+  } catch {
+    // A WebRTC path that doesn't open is no option.
+    return null;
+  } finally {
+    probe.close(0);
+  }
+}
+
 /** The feed of a WebRTC path a watch opens only to ping: nothing it says reaches the session. */
 const NO_FEED: Feed = { datagram() {}, control() {}, uni() {}, controlReady() {}, closed() {} };
 /** How long a dial waits for WebRTC's round trip before it goes without. */
@@ -403,6 +422,9 @@ const WATCH_RTC_EVERY = 3;
 const WATCH_RTC_ABOVE_MS = 30;
 /** How long a watch's direct race waits: its handshakes queue behind the stream's own video. */
 const WATCH_RACE_MS = 6000;
+/** How long a watch's WebRTC path may take to open and answer its pings: its gathering alone
+ *  may take 8 s, and its offer's request has no limit of its own. */
+export const WATCH_RTC_MS = 12_000;
 /** How long a watch may measure before it is given up, and said as one that measured nothing. */
 const WATCH_TIMEOUT_MS = 20_000;
 /** How long a dial told to start direct races for it: a relayed path's handshake can take 5 s. */
@@ -2209,36 +2231,32 @@ export class Engine {
     const origin = this.origin;
     if (!plane || !origin) return null;
     const ping = (wt: WebTransport) => this.pingPath(wt);
-    const pinged = (w: Won | null) => (w?.rttBy === "ping" ? w : null);
     const hosts = directHosts(this.planeHost ?? "", this.direct, this.address);
     const probes: Probe[] = [];
-    const opts = { ping, timeoutMs: WATCH_RACE_MS, onProbe: (p: Probe) => probes.push(p) };
-    const direct = pinged(await raceWebTransport(hosts, plane.port, plane.hash, opts));
+    // Every direct address that answers its pings, the one the stream rides among them.
+    const pinged = new Map<string, number>();
+    await raceWebTransport(hosts, plane.port, plane.hash, {
+      ping,
+      timeoutMs: WATCH_RACE_MS,
+      onProbe: (p: Probe) => probes.push(p),
+      fastest: true,
+      onTimed: (w: Won) => w.rttBy === "ping" && pinged.set(w.host, w.rtt),
+    });
+    let direct: { host: string; ms: number } | null = null;
+    for (const [host, ms] of pinged) if (!direct || ms < direct.ms) direct = { host, ms };
     let current: number | null = null;
     if (kind === "rtc") {
       const c = this.mod.__pfCarrier;
       current = c instanceof RtcCarrier ? await c.pingRtt() : null;
     } else if (this.address) {
-      current =
-        direct?.host === this.address
-          ? direct.rtt
-          : (pinged(await raceWebTransport([this.address], plane.port, plane.hash, opts))?.rtt ?? null);
+      current = pinged.get(this.address) ?? null;
     }
     let rtc: number | null = null;
     if (webrtc && this.plane?.rtc) {
       const probe = this.rtcCarrier(origin, plane.port, plane.hash, NO_FEED, true, false);
-      if (probe) {
-        try {
-          await probe.open();
-          rtc = await probe.pingRtt();
-        } catch {
-          // A WebRTC path that doesn't open is no option.
-        } finally {
-          probe.close(0);
-        }
-      }
+      if (probe) rtc = await timeRtcProbe(probe, WATCH_RTC_MS);
     }
-    return { current, direct: direct ? { host: direct.host, ms: direct.rtt } : null, webrtc: rtc, probes };
+    return { current, direct, webrtc: rtc, probes };
   }
 
   /** The five-second video report, once per stream. */
