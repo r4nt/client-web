@@ -99,10 +99,14 @@ pub(crate) struct Probe {
     outcome: ProbeOutcome,
 }
 
-/// An IP address as the page dials it, IPv6 in brackets or not.
+/// A host as the page dials it: an IP address, IPv6 in brackets or not, or a DNS name. A name
+/// holds only letters, digits, hyphens and dots, so it can't carry text of its own.
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(try_from = "String")]
-pub(crate) struct Addr(IpAddr);
+pub(crate) enum Addr {
+    Ip(IpAddr),
+    Name(String),
+}
 
 impl TryFrom<String> for Addr {
     type Error = &'static str;
@@ -111,7 +115,28 @@ impl TryFrom<String> for Addr {
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
             .unwrap_or(&s);
-        bare.parse().map(Addr).map_err(|_| "not an IP address")
+        if let Ok(ip) = bare.parse() {
+            return Ok(Addr::Ip(ip));
+        }
+        let label = |l: &str| {
+            (1..=63).contains(&l.len())
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        };
+        let name = s.strip_suffix('.').unwrap_or(&s);
+        (name.len() <= 253 && name.split('.').all(label))
+            .then(|| Addr::Name(name.to_ascii_lowercase()))
+            .ok_or("not an IP address or a host name")
+    }
+}
+
+impl std::fmt::Display for Addr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Addr::Ip(ip) => ip.fmt(f),
+            Addr::Name(name) => f.write_str(name),
+        }
     }
 }
 
@@ -199,7 +224,7 @@ fn probes_field(probes: &[Probe]) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        let _ = write!(out, "{}={}", p.host.0, p.outcome.as_str());
+        let _ = write!(out, "{}={}", p.host, p.outcome.as_str());
         if let Some(ms) = p.ms {
             let _ = write!(out, "@{}ms", ms.round());
         }
@@ -212,7 +237,7 @@ fn ms_field(t: Option<f64>) -> String {
 }
 
 fn addr_field(a: &Option<Addr>) -> String {
-    a.as_ref().map_or_else(|| "-".into(), |a| a.0.to_string())
+    a.as_ref().map_or_else(|| "-".into(), Addr::to_string)
 }
 
 /// `POST /diag`: log one report of the page's.
@@ -401,6 +426,37 @@ mod tests {
                 "presented":0,"errors":1,"error":"two words","first_frame_ms":null}"#
         )
         .is_err());
+    }
+
+    /// The page dials the host by the name it was opened at, and a report names it so.
+    #[test]
+    fn a_probe_names_its_host_by_address_or_by_name() {
+        let watch = |host: &str| {
+            parse(&format!(
+                r#"{{"kind":"watch","carrier":"wt","current_ms":4,"loaded_ms":null,"direct":null,
+                    "direct_ms":null,"webrtc_ms":null,"move_to":null,
+                    "probes":[{{"host":"{host}","ms":3,"outcome":"open"}}]}}"#
+            ))
+        };
+        assert_eq!(
+            probes_field(watch("PF.example.").unwrap().probes()),
+            "pf.example=open@3ms"
+        );
+        assert_eq!(
+            probes_field(watch("[2001:db8::21]").unwrap().probes()),
+            "2001:db8::21=open@3ms"
+        );
+        let long = format!("{}.example", "a".repeat(64));
+        for bad in [
+            "two words",
+            "a..b",
+            "-a.example",
+            "a_b.example",
+            long.as_str(),
+            "",
+        ] {
+            assert!(watch(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
