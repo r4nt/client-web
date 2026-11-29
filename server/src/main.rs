@@ -371,6 +371,15 @@ mod tests {
         assert_eq!(post("same-origin", "{}".into()).await, 422);
         let huge = format!(r#"{{"kind":"path","probes":[{}]}}"#, "1,".repeat(4096));
         assert_eq!(post("same-origin", huge).await, 413);
+        let mut statuses = Vec::new();
+        for _ in 0..60 {
+            statuses.push(post("same-origin", ok.into()).await);
+        }
+        assert_eq!(
+            statuses.last(),
+            Some(&axum::http::StatusCode::TOO_MANY_REQUESTS),
+            "a page that floods the log"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
