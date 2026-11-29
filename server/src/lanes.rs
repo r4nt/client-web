@@ -310,6 +310,8 @@ pub struct Lanes {
     pub strangers: Meter,
     /// Proving an address a stranger typed.
     pub proofs: Meter,
+    /// The page's path reports (`/diag`), from anyone: each is a line in the log.
+    pub reports: Meter,
     pub pools: Pools,
 }
 
@@ -324,6 +326,8 @@ impl Lanes {
             passes: Passes::load(data),
             strangers: Meter::new(30, 300, MINUTE),
             proofs,
+            // A page reports a few times a minute: a watch every 20 s, its moves and video.
+            reports: Meter::new(60, 600, MINUTE),
             pools: Pools {
                 paired: Arc::new(Semaphore::new(PAIRED)),
                 pairing: Arc::new(Semaphore::new(PAIRING)),

@@ -5,11 +5,14 @@
 //! page can't write free text into the log.
 
 use crate::visitor::Visitor;
+use crate::Hosts;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::Deserialize;
 use std::fmt::Write as _;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 /// A report's largest body, and the most probes one lists: a race dials a handful of addresses.
 pub(crate) const MAX_BODY: usize = 4096;
@@ -240,11 +243,15 @@ fn addr_field(a: &Option<Addr>) -> String {
     a.as_ref().map_or_else(|| "-".into(), Addr::to_string)
 }
 
-/// `POST /diag`: log one report of the page's.
+/// `POST /diag`: log one report of the page's, within the visitor's share of the report meter.
 pub(crate) async fn report(
+    State(hosts): State<Arc<Hosts>>,
     Extension(visitor): Extension<Visitor>,
     Json(r): Json<Report>,
 ) -> StatusCode {
+    if hosts.lanes.reports.take(visitor.addr).is_err() {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
     if !r.sane() {
         return StatusCode::UNPROCESSABLE_ENTITY;
     }
