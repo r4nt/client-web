@@ -71,12 +71,11 @@ const NEVER_OPENED = -2;
 const lostLink = (code: number): boolean => code < 0 || code === CLOSE.PATH_SHRANK;
 /** WebTransport, a WebSocket through the page server's bridge, or WebRTC to the host's own peer. */
 type CarrierKind = "wt" | "ws" | "rtc";
-/** The carrier that last opened for each origin, for the page's lifetime: a reconnect or a door's
- *  redirect does not wait out a dead WebTransport twice. Not persisted, so a laptop that leaves a
- *  UDP-blocked network tries UDP again on the next load. */
-const carrierHint = new Map<string, CarrierKind>();
-/** The direct address that won each origin's last race: the next one tries it first. */
-const addressHint = new Map<string, string>();
+/** When the bridge last opened for each origin: a reconnect or a door's redirect within
+ *  [`BRIDGED_MS`] does not wait out a dead WebTransport twice. A later dial tries UDP again, as a
+ *  page left open may be on another network by then. */
+const bridgedAt = new Map<string, number>();
+const BRIDGED_MS = 30_000;
 /** A UDP blackhole is silence, not an error. 3 s is well past a QUIC handshake on a path that
  *  carries one. */
 const WT_SILENCE_MS = 3000;
@@ -1602,7 +1601,7 @@ export class Engine {
     // Direct UDP whenever a path exists: every address the host's plane answers at is raced,
     // and the session dials the first that opens. A bridge this page already fell back to is
     // not waited out again.
-    const hosts = directHosts(this.planeHost ?? "", this.direct, addressHint.get(origin) ?? null);
+    const hosts = directHosts(this.planeHost ?? "", this.direct, null);
     // WebRTC's hole punch opens beside the race on every dial, and streams when it is faster.
     if (!pin && this.opts.startOn === "rtc" && this.plane?.rtc) {
       this.chose("rtc", "start");
@@ -1610,7 +1609,7 @@ export class Engine {
     }
     const rtc = pin || this.opts.startOn === "wt" ? null : this.probeRtc(origin, port, hash);
     const skipped: PathWhy | null =
-      carrierHint.get(origin) === "ws"
+      Date.now() - (bridgedAt.get(origin) ?? -Infinity) < BRIDGED_MS
         ? "bridge-before"
         : !("WebTransport" in globalThis)
           ? "no-webtransport"
@@ -1625,8 +1624,6 @@ export class Engine {
     const racing = { timeoutMs, onProbe: (p: Probe) => probes.push(p), ping: (wt: WebTransport) => this.pingPath(wt) };
     void raceWebTransport(hosts, port, hash, racing).then((won) => {
       if (this.dials !== dial || this.origin !== origin) return rtc?.drop();
-      if (won) addressHint.set(origin, won.host);
-      else addressHint.delete(origin);
       if (rtc) return this.settleRtc(dial, origin, port, hash, rtc, won);
       if (this.choice) {
         this.choice.direct_ms = won?.rtt ?? null;
@@ -1741,7 +1738,7 @@ export class Engine {
         this.showTracks(carrier);
         this.carrierKind = "rtc";
         this.address = null;
-        carrierHint.set(origin, "rtc");
+        bridgedAt.delete(origin);
         carrier.openControl();
       },
       drop: () => carrier.close(0),
@@ -1876,7 +1873,7 @@ export class Engine {
     }
     if (!carrier || !opening) {
       if (fallback) return fallback();
-      carrierHint.delete(origin);
+      bridgedAt.delete(origin);
       // No carrier at all is a browser without WebTransport and a target without the bridge.
       const said = carrier && kind !== "wt" ? words.browser_bridge_unopened() : words.browser_wt_refused();
       return this.set({ kind: "error", origin, message: said });
@@ -1889,7 +1886,8 @@ export class Engine {
       () => {
         clearTimeout(this.silence);
         this.fallback = null;
-        carrierHint.set(origin, kind);
+        if (kind === "ws") bridgedAt.set(origin, Date.now());
+        else bridgedAt.delete(origin);
       },
       // A carrier a newer dial replaced fails into nothing.
       () => this.mod.__pfCarrier === carrier && this.onClosed(NEVER_OPENED, ""),
@@ -2016,7 +2014,7 @@ export class Engine {
     const s = this.state;
     if (!origin || s.kind === "idle") return;
     // The bridge failed here: the next dial tries WebTransport first again.
-    if (code < 0 && this.carrierKind === "ws") carrierHint.delete(origin);
+    if (code < 0 && this.carrierKind === "ws") bridgedAt.delete(origin);
     // The host's sentence, else the page's own for a pairing refusal it sent by code alone.
     const said = reason.trim() || PAIR_REFUSED[code]?.() || "";
     if (code === NEVER_OPENED && this.fallback) return this.fallback();
@@ -2385,7 +2383,6 @@ export class Engine {
       // The old path's queue is not the new one's.
       this.echoes = [];
       this.watchedMs = null;
-      if (to.kind === "wt") addressHint.set(origin, to.host);
       // Onto or off an RTP track: the track's video and audio go up or come down, and the
       // module's bitrate control gives way to the bridge's or takes over again. Off a track,
       // the module's decoder starts again on a key frame.
