@@ -326,6 +326,29 @@ test("the bridge is remembered for the origin, and forgotten when it fails", asy
   assert.equal(dialled.at(-1), "https://192.168.1.21:9778/probe", "WebTransport first again");
 });
 
+test("the bridge is remembered for half a minute, not across a move to another network", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const { engine } = engineIn("needs-pairing", "w/abc", "https://page.example/h/hint-age");
+  engine.pair("1234");
+  t.mock.timers.tick(3000);
+  await flushMocked();
+  sockets.at(-1)!.readyState = 1;
+  sockets.at(-1)!.onopen!();
+  await flush();
+
+  t.mock.timers.tick(29_000);
+  const before = dialled.length;
+  dial(engine);
+  assert.deepEqual(dialled.slice(before), [BRIDGED], "a reconnect soon after skips WebTransport");
+
+  sockets.at(-1)!.readyState = 1;
+  sockets.at(-1)!.onopen!();
+  await flush();
+  t.mock.timers.tick(30_000);
+  dial(engine);
+  assert.equal(dialled.at(-1), "https://192.168.1.21:9778/probe", "a later one tries WebTransport first");
+});
+
 test("the connection dot is the wire's rating, read once a second", () => {
   const { engine, mod } = engineIn("ready");
   Object.assign(mod, {
@@ -419,12 +442,12 @@ test("the dial races the host's direct addresses and streams over the first that
   ], "two probes a quarter second apart, then the session on the one that opened");
   assert.equal(engine.current.kind, "starting");
 
-  // The next dial tries the winner first.
+  // The next dial tries the host's order again: the page may be on another network by now.
   opened.clear();
   const again = dialled.length;
   dial(engine);
   await flushMocked();
-  assert.equal(dialled[again], "https://100.64.1.2:9778/probe");
+  assert.equal(dialled[again], "https://192.168.1.21:9778/probe");
 });
 
 test("with no direct path the host's WebRTC peer punches through, never the bridge first", async (t: TestContext) => {
