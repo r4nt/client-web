@@ -94,7 +94,7 @@ type ScreenBody =
   /** One spinner screen for the waits, told apart by `phase` so the wording can differ without
    *  the renderer owning near-identical screens. `opening`: the host took a profile's unlock
    *  and starts its desktop, on the host called `host`. */
-  | { kind: "connecting"; origin: string; phase: "reaching" | "connecting" | "starting" | "opening"; host?: string }
+  | { kind: "connecting"; origin: string; phase: "reaching" | "connecting" | "starting" | "opening" | "reconnecting"; host?: string }
   /**
    * The PIN ceremony. `mode` is why we are here, and it changes the wording rather than the
    * screen: `first` is a browser that has never paired, `again` is a host that has forgotten

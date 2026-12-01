@@ -17,6 +17,7 @@ export function Connecting({ screen, actions }: Props<"connecting">): JSX.Elemen
     screen.phase === "reaching" ? m.browser_dial_reaching()
       : screen.phase === "starting" ? m.browser_dial_starting_stream()
       : screen.phase === "opening" ? m.unlock_starting({ host: screen.host ?? bare(screen.origin) })
+      : screen.phase === "reconnecting" ? m.ended_lost_reconnecting()
       : m.dial_connecting();
   return (
     <Sheet title={title}>

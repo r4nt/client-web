@@ -676,7 +676,7 @@ export class ConsoleUi implements Ui {
         return;
       case "connecting":
         // `opening`: the host took the unlock and starts the profile's desktop.
-        if (this.dialled) c.phase(s.phase === "opening" ? 6 : 0);
+        if (this.dialled) c.phase(s.phase === "opening" ? 6 : s.phase === "reconnecting" ? 4 : 0);
         return;
       case "unlock":
         // The host wants the profile's unlock: the console's prompt opens with its sentence.

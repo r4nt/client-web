@@ -61,6 +61,7 @@ import {
 import { carrierParams } from "./carrier-params.ts";
 import { type Configured, readConfig, type ServerConfig } from "./config.ts";
 import { reportTo } from "./report.ts";
+import { REJOIN_EVERY_MS, type Rejoin, rejoinStep } from "./rejoin.ts";
 import { m } from "./paraglide/messages.js";
 import { apiText } from "./words.ts";
 import { ConsoleUi } from "./ui/console.ts";
@@ -171,6 +172,10 @@ class App {
   private resumeOnReady: Play | null = null;
   /** The stream that dropped into the error on screen, which "Try again" brings back. */
   private dropped: Play | null = null;
+  /** A stream that dropped being dialled again, the stream it was, and the next dial's timer. */
+  private rejoin: Rejoin | null = null;
+  private rejoinPlay: Play | null = null;
+  private rejoinTimer = 0;
   private statusTimer = 0;
   /** Is the add-a-host sheet open? Forced on when there is no card to click instead. */
   private adding = false;
@@ -359,6 +364,17 @@ class App {
     if (live(was) && !live(s.kind)) {
       this.settingsOpen = false;
       if (s.kind === "error") this.dropped = this.lastPlay;
+    }
+    // A dropped stream is dialled again for a while before its error shows. The ready host's
+    // own case below starts the stream again.
+    const step = rejoinStep(this.rejoin, s, was, Date.now());
+    if (step.rejoin && !this.rejoin) this.rejoinPlay = this.dropped;
+    this.rejoin = step.rejoin;
+    if (!this.rejoin) clearTimeout(this.rejoinTimer);
+    if (step.act === "retry") this.rejoinLater();
+    if ("origin" in s && s.origin && (step.act === "retry" || (step.act === "show" && s.kind !== "ready"))) {
+      this.windowed();
+      return this.show({ kind: "connecting", origin: s.origin, phase: "reconnecting" });
     }
     if (this.settingsOpen) {
       return this.show({ kind: "settings", values: this.prefs, streaming: s.kind === "streaming" });
@@ -766,6 +782,22 @@ class App {
     const origin = typeof link.target === "string" ? originOf(link.target) : link.target.api.replace(/\/+$/, "");
     this.pin = link.fp ? { origin, fp: link.fp } : null;
     void this.engine.connect(link.target, this.pinned(origin));
+  }
+
+  /** The rejoin's next dial, after a pause. Past its time, the error it held back shows. */
+  private rejoinLater(): void {
+    clearTimeout(this.rejoinTimer);
+    const r = this.rejoin;
+    this.rejoinTimer = window.setTimeout(() => {
+      if (!r || this.rejoin !== r) return;
+      if (Date.now() >= r.until) {
+        this.dropped = this.rejoinPlay;
+        return this.render(this.engine.current);
+      }
+      this.resumeOnReady = this.rejoinPlay;
+      this.dropped = null;
+      this.reconnect(r.origin);
+    }, REJOIN_EVERY_MS);
   }
 
   /** Reach `origin` again: a retry, or the connection after a pairing. */
