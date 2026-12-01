@@ -1,13 +1,14 @@
 // The page address's knobs for the stream's path, for trying one by hand: `carrier=` pins it,
 // `start=` only starts there and lets the stream move as its paths measure. Both name a path
 // `direct` (WebTransport), `webrtc` (the host's WebRTC peer) or `bridge` (the page server's
-// WebSocket). `rtcwait=<seconds>` is how long a WebRTC dial waits.
+// WebSocket). `rtcwait=<seconds>` is how long a WebRTC dial waits, `rtctwins=<n>` how many peer
+// connections it knocks with (the carrier takes 64 at most).
 
 import type { EngineOptions } from "@punktfunk/stream";
 
 const PATHS = { direct: "wt", webrtc: "rtc", bridge: "ws" } as const;
 
-type Params = Pick<EngineOptions, "carrier" | "rtcWaitSecs" | "rtcVideo" | "startOn">;
+type Params = Pick<EngineOptions, "carrier" | "rtcWaitSecs" | "rtcTwins" | "rtcVideo" | "startOn">;
 
 /** The engine options `q` asks for. WebRTC carries the video and audio as RTP tracks. */
 export function carrierParams(q: URLSearchParams): Params {
@@ -15,10 +16,12 @@ export function carrierParams(q: URLSearchParams): Params {
   const carrier = path(q.get("carrier"));
   const start = path(q.get("start"));
   const wait = Number(q.get("rtcwait"));
+  const twins = Number(q.get("rtctwins"));
   return {
     ...(carrier ? { carrier } : {}),
     ...(start === "wt" || start === "rtc" ? { startOn: start } : {}),
     ...(wait >= 5 && wait <= 600 ? { rtcWaitSecs: wait } : {}),
+    ...(Number.isInteger(twins) && twins >= 2 ? { rtcTwins: twins } : {}),
     rtcVideo: true,
   };
 }
