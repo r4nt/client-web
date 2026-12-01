@@ -218,6 +218,31 @@ test("a bridge that never answers a ping is gone after ten", async (t) => {
   assert.ok(FakePeer.last.closed);
 });
 
+test("a path that stays disconnected is gone in three seconds, one that heals is not", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { c, got } = carrier(answerWith(HOST_HASH));
+  await c.open();
+  const peer = FakePeer.last;
+  // Pings answered, so only the path's state can end the session.
+  const answer = () => peer.channels[0]!.deliver(encode({ tag: TAG.PING, sentMs: 0, bridgeRttUs: 0 }));
+  const state = (s: string) => {
+    peer.connectionState = s;
+    peer.onconnectionstatechange?.();
+  };
+  state("disconnected");
+  t.mock.timers.tick(2_000);
+  answer();
+  state("connected");
+  t.mock.timers.tick(2_000);
+  answer();
+  assert.deepEqual(got, ["ready"], "healed");
+  state("disconnected");
+  t.mock.timers.tick(2_999);
+  assert.deepEqual(got, ["ready"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(got, ["ready", "closed -1 "]);
+});
+
 test("an overlay window is what changed since the last read, the audio buffer's mean too", () => {
   const at = (s: Partial<RtpTotals>): RtpTotals => ({ ...rtpTotals(new Map() as unknown as RTCStatsReport), ...s });
   const first = at({ framesReceived: 60, bytes: 9000, decoded: 58, decodeSecs: 0.116, audioBufferSecs: 10, audioEmitted: 100 });
