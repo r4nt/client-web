@@ -13,7 +13,8 @@ test("carrier= and start= name the same paths, and WebRTC always carries its med
   assert.deepEqual(p("start=bridge"), { rtcVideo: true }, "the bridge is only ever a fallback or a pin");
   assert.deepEqual(p("rtcwait=20"), { rtcWaitSecs: 20, rtcVideo: true });
   assert.deepEqual(p("rtctwins=32"), { rtcTwins: 32, rtcVideo: true });
-  assert.deepEqual(p("rtctwins=1"), { rtcVideo: true }, "one is no twin");
+  assert.deepEqual(p("rtctwins=1"), { rtcTwins: 1, rtcVideo: true }, "one is no twin");
+  assert.deepEqual(p("rtctwins=0"), { rtcVideo: true });
   assert.deepEqual(p("rtctwins=2.5"), { rtcVideo: true }, "a count");
   assert.deepEqual(p("carrier=wt&rtp=0&rtcwait=2"), { rtcVideo: true }, "old names and knobs are gone");
 });

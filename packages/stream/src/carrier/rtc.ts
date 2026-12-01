@@ -28,8 +28,13 @@ const GATHER_MS = 8000;
 const OPEN_MS = 90_000;
 /** Bytes waiting on `dg` past which a datagram is dropped, as a full UDP buffer drops it. */
 const DATAGRAM_BUFFER = 256 * 1024;
-/** The most peer connections one dial knocks with ([`RtcPlan.twins`]). */
+/** The most peer connections one dial knocks with ([`RtcPlan.twins`]), and how many unless the
+ *  plan says. Each twin takes one port of the carrier's NAT. */
 export const MAX_TWINS = 64;
+const TWINS = 32;
+/** How long the first peer connection may take to connect before its twins join. A direct LAN
+ *  or an easy NAT connects within it, and never sees a twin. */
+const TWINS_AFTER_MS = 1000;
 
 /** What the host publishes for its peer, and the plane a session goes to. */
 export interface RtcPlan {
@@ -52,12 +57,14 @@ export interface RtcPlan {
   /** Open the path but not the session: [`RtcCarrier.openControl`] starts it, so a page can
    *  time this path against another first. */
   deferControl?: boolean;
-  /** Peer connections that knock at once, one when unsaid. A NAT that picks a random port per
-   *  destination gives each its own mapping toward the host, and the host's probes need to hit
-   *  only one: N of them are found about N times sooner. They share a certificate and the
-   *  first one's ICE credentials, so the host sees one browser, and the first to connect is the
-   *  session. */
+  /** Peer connections that knock at once, [`TWINS`] when unsaid, one for none. A NAT that picks
+   *  a random port per destination gives each its own mapping toward the host, and the host's
+   *  probes need to hit only one: N of them are found about N times sooner. They join only when
+   *  the first has not connected within `twinsAfterMs` ([`TWINS_AFTER_MS`]). They share a
+   *  certificate and the first one's ICE credentials, so the host sees one browser, and the
+   *  first whose channels open is the session: the host's DTLS answers only the pair it chose. */
   twins?: number;
+  twinsAfterMs?: number;
 }
 
 /** The `a=ice-ufrag` and `a=ice-pwd` of `sdp`, or `null`. */
@@ -311,28 +318,22 @@ export class RtcCarrier implements Carrier {
   }
 
   private async connect(tries: Twin[]): Promise<void> {
-    const n = Math.max(1, Math.min(MAX_TWINS, Math.floor(this.plan.twins ?? 1)));
-    const certificates =
-      n > 1 ? [await this.Peer.generateCertificate({ name: "ECDSA", namedCurve: "P-256" } as EcKeyGenParams)] : undefined;
+    let n = Math.max(1, Math.min(MAX_TWINS, Math.floor(this.plan.twins ?? TWINS)));
+    let certificates: RTCCertificate[] | undefined;
+    if (n > 1) {
+      // Twins need the first one's certificate, so it is made before the first.
+      const cert = await this.Peer.generateCertificate?.({ name: "ECDSA", namedCurve: "P-256" } as EcKeyGenParams).catch(() => null);
+      if (cert) certificates = [cert];
+      else n = 1;
+    }
     if (this.tries !== tries) throw new Error("closed while opening");
-    for (let i = 0; i < n; i++) tries.push(this.build(certificates));
-    const first = tries[0]!;
+    const first = this.build(certificates);
+    tries.push(first);
     if (n === 1) this.pc = first.pc;
     const made = await this.offer(first.pc);
     await gathered(first.pc);
     const offer = first.pc.localDescription?.sdp ?? made;
     if (!offer) throw new Error("no local description");
-    const creds = iceCredentials(offer);
-    // A twin the browser kept its own credentials for would knock as a stranger: let it go.
-    for (const twin of tries.slice(1)) {
-      const sdp = creds ? await this.offer(twin.pc, creds).catch(() => "") : "";
-      const kept = iceCredentials(sdp);
-      if (!creds || kept?.ufrag !== creds.ufrag || kept.pwd !== creds.pwd) {
-        twin.pc.close();
-        tries.splice(tries.indexOf(twin), 1);
-      }
-    }
-    if (n > 1) console.info(`punktfunk: WebRTC knocks with ${tries.length} of ${n} twins`);
     const r = await this.post(this.plan.signal, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -343,15 +344,17 @@ export class RtcCarrier implements Carrier {
     if (fingerprintOf(sdp) !== this.plan.certHash) {
       throw new Error("the answer's DTLS fingerprint is not the one the host attests");
     }
-    await Promise.all(
-      tries.map((t) => t.pc.setRemoteDescription({ type: "answer", sdp: t === first ? sdp : twinAnswer(sdp) })),
-    );
+    await first.pc.setRemoteDescription({ type: "answer", sdp });
     this.rtpVideo = !!this.plan.video && sendsVideo(sdp);
     this.rtpCodecs = this.rtpVideo ? answeredCodecs(sdp) : 0;
     this.rtpAudio = !!this.plan.audio && sendsAudio(sdp);
     const waitMs = this.plan.waitMs ?? OPEN_MS;
     const began = performance.now();
-    const winner = tries.length === 1 ? first : await this.firstConnected(tries, waitMs);
+    if (n > 1 && !(await this.connectedWithin(first, this.plan.twinsAfterMs ?? TWINS_AFTER_MS))) {
+      await this.addTwins(tries, n - 1, certificates, offer, sdp);
+    }
+    if (this.tries !== tries) throw new Error("closed while opening");
+    const winner = tries.length === 1 ? first : await this.firstOpened(tries, Math.max(0, waitMs - (performance.now() - began)));
     if (this.tries !== tries) throw new Error("closed while opening");
     for (const t of tries) if (t !== winner) t.pc.close();
     tries.splice(0, tries.length, winner);
@@ -386,30 +389,76 @@ export class RtcCarrier implements Carrier {
     if (!this.plan.deferControl) this.openControl();
   }
 
-  /** The first of `tries` whose ICE connects, or a rejection after `ms` or on a close. The
-   *  host's ICE takes the first pair nominated, so the rest must stop knocking at once. */
-  private firstConnected(tries: Twin[], ms: number): Promise<Twin> {
+  /** Whether `twin`'s ICE connects, or its channels open, within `ms`. */
+  private connectedWithin(twin: Twin, ms: number): Promise<boolean> {
+    const { pc, ctl, dg } = twin;
+    return new Promise((resolve) => {
+      const done = (yes: boolean) => {
+        clearTimeout(timer);
+        this.cancel = null;
+        pc.removeEventListener("iceconnectionstatechange", check);
+        for (const c of [ctl, dg]) c.removeEventListener("open", check);
+        resolve(yes);
+      };
+      const check = () => {
+        const ice = pc.iceConnectionState;
+        if (ice === "connected" || ice === "completed" || (ctl.readyState === "open" && dg.readyState === "open")) done(true);
+      };
+      const timer = setTimeout(() => done(false), ms);
+      this.cancel = () => done(false);
+      pc.addEventListener("iceconnectionstatechange", check);
+      for (const c of [ctl, dg]) c.addEventListener("open", check);
+      check();
+    });
+  }
+
+  /** `count` twins of the first peer connection join `tries`: its certificate, its ICE
+   *  credentials in their offers, and `answer` with only the host's first public port. A twin
+   *  the browser kept its own credentials for would knock as a stranger: it goes. */
+  private async addTwins(tries: Twin[], count: number, certificates: RTCCertificate[] | undefined, offer: string, answer: string) {
+    const creds = iceCredentials(offer);
+    if (!creds) return;
+    const twinsAnswer = twinAnswer(answer);
+    for (let i = 0; i < count && this.tries === tries; i++) {
+      const twin = this.build(certificates);
+      tries.push(twin);
+      const kept = iceCredentials(await this.offer(twin.pc, creds).catch(() => ""));
+      if (kept?.ufrag !== creds.ufrag || kept.pwd !== creds.pwd) {
+        twin.pc.close();
+        tries.splice(tries.indexOf(twin), 1);
+        continue;
+      }
+      await twin.pc.setRemoteDescription({ type: "answer", sdp: twinsAnswer }).catch(() => {
+        twin.pc.close();
+        tries.splice(tries.indexOf(twin), 1);
+      });
+    }
+    console.info(`punktfunk: WebRTC knocks with ${tries.length - 1} of ${count} twins`);
+  }
+
+  /** The first of `tries` whose channels both open, or a rejection after `ms` or on a close. */
+  private firstOpened(tries: Twin[], ms: number): Promise<Twin> {
     return new Promise((resolve, reject) => {
       const done = () => {
         clearTimeout(timer);
         this.cancel = null;
-        for (const t of tries) t.pc.removeEventListener("iceconnectionstatechange", check);
+        for (const t of tries) for (const c of [t.ctl, t.dg]) c.removeEventListener("open", check);
       };
       const check = () => {
-        const won = tries.find((t) => t.pc.iceConnectionState === "connected" || t.pc.iceConnectionState === "completed");
+        const won = tries.find((t) => t.ctl.readyState === "open" && t.dg.readyState === "open");
         if (!won) return;
         done();
         resolve(won);
       };
       const timer = setTimeout(() => {
         done();
-        reject(new Error("no twin's ICE connected"));
+        reject(new Error("the data channels did not open"));
       }, ms);
       this.cancel = () => {
         done();
         reject(new Error("closed while opening"));
       };
-      for (const t of tries) t.pc.addEventListener("iceconnectionstatechange", check);
+      for (const t of tries) for (const c of [t.ctl, t.dg]) c.addEventListener("open", check);
       check();
     });
   }
