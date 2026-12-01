@@ -489,6 +489,8 @@ export interface EngineOptions {
   readonly onReport?: (r: PathReport) => void;
   /** How long a WebRTC dial waits for a path and its channels, in seconds. */
   readonly rtcWaitSecs?: number;
+  /** Peer connections a WebRTC dial knocks with at once ([`RtcPlan.twins`]). */
+  readonly rtcTwins?: number;
   /** A WebRTC dial asks for the video as an RTP track, shown in a `<video>` over the video
    *  canvas. A host that can't send one answers without it, and the video comes as before. */
   readonly rtcVideo?: boolean;
@@ -1664,6 +1666,7 @@ export class Engine {
         port,
         planeHash: hash,
         ...(this.opts.rtcWaitSecs ? { waitMs: this.opts.rtcWaitSecs * 1000 } : {}),
+        ...(this.opts.rtcTwins ? { twins: this.opts.rtcTwins } : {}),
         ...(media && this.opts.rtcVideo ? { video: true, onVideo: (t: MediaStreamTrack) => ours() && this.showRtpVideo(t) } : {}),
         ...(media && (this.opts.rtcAudio ?? this.opts.rtcVideo)
           ? { audio: true, onAudio: (t: MediaStreamTrack) => ours() && this.playRtpAudio(t) }

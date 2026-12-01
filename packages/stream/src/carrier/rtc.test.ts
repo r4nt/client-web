@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
-import { answeredCodecs, fingerprintOf, RtcCarrier, type RtcPlan, type RtpTotals, rtpTotals, rtpWindow, sendsAudio, sendsVideo, stereoOpus } from "./rtc.ts";
+import { answeredCodecs, fingerprintOf, iceCredentials, RtcCarrier, type RtcPlan, type RtpTotals, rtpTotals, rtpWindow, sendsAudio, sendsVideo, stereoOpus, withIceCredentials } from "./rtc.ts";
 
 const HOST_HASH = "ab".repeat(32);
 const answerWith = (hash: string) =>
@@ -253,4 +253,102 @@ test("a deferred carrier opens its path, times it, and starts the session only w
   assert.deepEqual(got, ["ready"]);
   assert.deepEqual(frames(ctl), [{ tag: TAG.CONTROL, bytes: new Uint8Array([0]) }]);
   c.close();
+});
+
+test("an offer's ICE credentials are read, and replaced with its line ends kept", () => {
+  const sdp = "v=0\r\nm=application 9 x\r\na=ice-ufrag:abcd\r\na=ice-pwd:secret\r\nm=video 9 x\r\na=ice-ufrag:abcd\r\na=ice-pwd:secret\r\n";
+  assert.deepEqual(iceCredentials(sdp), { ufrag: "abcd", pwd: "secret" });
+  assert.equal(iceCredentials("v=0\r\n"), null);
+  const twin = withIceCredentials(sdp.replace(/abcd/g, "wxyz").replace(/secret/g, "other"), { ufrag: "abcd", pwd: "secret" });
+  assert.equal(twin, sdp);
+});
+
+/** A peer whose offer has credentials of its own, whose ICE connects only when the test says,
+ *  and which may keep its own credentials as a browser that refuses the change would. */
+class TwinPeer extends FakePeer {
+  static made: TwinPeer[] = [];
+  static stubborn = new Set<number>();
+  static async generateCertificate() {
+    return { cert: "shared" } as unknown as RTCCertificate;
+  }
+  readonly id = TwinPeer.made.length;
+  iceConnectionState = "new";
+  constructor(config: RTCConfiguration) {
+    super(config);
+    TwinPeer.made.push(this);
+  }
+  override async createOffer() {
+    return { type: "offer", sdp: `v=0\r\na=ice-ufrag:u${this.id}\r\na=ice-pwd:p${this.id}\r\n` };
+  }
+  override async setLocalDescription(d: { sdp: string }) {
+    this.localDescription = TwinPeer.stubborn.has(this.id) ? await this.createOffer() : d;
+  }
+  override async setRemoteDescription(d: { type: string; sdp: string }) {
+    this.remote = d;
+  }
+  /** Its checks got through: ICE connects, then its channels open. */
+  connect() {
+    this.iceConnectionState = "connected";
+    this.dispatchEvent(new Event("iceconnectionstatechange"));
+    queueMicrotask(() => this.channels.forEach((c) => c.open()));
+  }
+}
+
+function twins(n: number, stubborn: number[] = []) {
+  TwinPeer.made = [];
+  TwinPeer.stubborn = new Set(stubborn);
+  const { feed, got } = fakeFeed();
+  const posted: unknown[] = [];
+  const post = (async (_: string, init?: RequestInit) => {
+    posted.push(JSON.parse(String(init?.body)));
+    return { ok: true, status: 200, json: async () => ({ sdp: answerWith(HOST_HASH) }) };
+  }) as unknown as typeof fetch;
+  const c = new RtcCarrier(feed, { ...PLAN, twins: n }, post, TwinPeer as unknown as typeof RTCPeerConnection);
+  return { c, got, posted };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+test("twins knock as one browser, and the first whose ICE connects is the session", async () => {
+  const { c, got, posted } = twins(3);
+  const opening = c.open();
+  await settle();
+  const [first, second, third] = TwinPeer.made;
+  assert.equal(TwinPeer.made.length, 3);
+  assert.equal(posted.length, 1, "only the first offer goes to the host");
+  for (const p of TwinPeer.made) {
+    assert.deepEqual(p.config.certificates, [{ cert: "shared" }], "one certificate, one fingerprint");
+    assert.deepEqual(iceCredentials(p.localDescription!.sdp), { ufrag: "u0", pwd: "p0" });
+    assert.equal(p.remote?.sdp, answerWith(HOST_HASH), "every twin takes the host's answer");
+  }
+  second!.connect();
+  await opening;
+  assert.ok(first!.closed && third!.closed && !second!.closed, "the others go at once");
+  assert.ok(c.sendDatagram(new Uint8Array([4])));
+  assert.deepEqual(second!.channels[1]!.sent, [new Uint8Array([4])]);
+  assert.deepEqual(got, ["ready"]);
+  c.close();
+});
+
+test("a twin whose browser keeps its own credentials is let go, and the rest knock on", async () => {
+  const { c } = twins(3, [1]);
+  const opening = c.open();
+  await settle();
+  const [first, stubborn, third] = TwinPeer.made;
+  assert.ok(stubborn!.closed);
+  assert.equal(stubborn!.remote, null);
+  assert.ok(!first!.closed && !third!.closed);
+  third!.connect();
+  await opening;
+  assert.ok(first!.closed);
+  c.close();
+});
+
+test("closing while twins knock lets every one of them go", async () => {
+  const { c } = twins(2);
+  const opening = c.open();
+  await settle();
+  c.close();
+  await assert.rejects(opening);
+  assert.ok(TwinPeer.made.every((p) => p.closed));
 });
