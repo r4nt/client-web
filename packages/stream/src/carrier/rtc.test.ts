@@ -288,13 +288,17 @@ class TwinPeer extends FakePeer {
   }
   /** Its checks got through: ICE connects, then its channels open. */
   connect() {
+    this.iceOnly();
+    queueMicrotask(() => this.channels.forEach((c) => c.open()));
+  }
+  /** ICE connects, but the host chose another pair: its DTLS never answers. */
+  iceOnly() {
     this.iceConnectionState = "connected";
     this.dispatchEvent(new Event("iceconnectionstatechange"));
-    queueMicrotask(() => this.channels.forEach((c) => c.open()));
   }
 }
 
-function twins(n: number, stubborn: number[] = []) {
+function twins(n: number | undefined, stubborn: number[] = [], twinsAfterMs = 0) {
   TwinPeer.made = [];
   TwinPeer.stubborn = new Set(stubborn);
   const { feed, got } = fakeFeed();
@@ -303,13 +307,17 @@ function twins(n: number, stubborn: number[] = []) {
     posted.push(JSON.parse(String(init?.body)));
     return { ok: true, status: 200, json: async () => ({ sdp: answerWith(HOST_HASH) }) };
   }) as unknown as typeof fetch;
-  const c = new RtcCarrier(feed, { ...PLAN, twins: n }, post, TwinPeer as unknown as typeof RTCPeerConnection);
+  const plan: RtcPlan = { ...PLAN, twinsAfterMs, ...(n === undefined ? {} : { twins: n }) };
+  const c = new RtcCarrier(feed, plan, post, TwinPeer as unknown as typeof RTCPeerConnection);
   return { c, got, posted };
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
+/** Lets the twins join: their timer, then each one's offer and answer. */
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
 
-test("twins knock as one browser, and the first whose ICE connects is the session", async () => {
+test("twins knock as one browser, and the first whose channels open is the session", async () => {
   const { c, got, posted } = twins(3);
   const opening = c.open();
   await settle();
@@ -321,6 +329,9 @@ test("twins knock as one browser, and the first whose ICE connects is the sessio
     assert.deepEqual(iceCredentials(p.localDescription!.sdp), { ufrag: "u0", pwd: "p0" });
     assert.equal(p.remote?.sdp, answerWith(HOST_HASH), "every twin takes the host's answer");
   }
+  third!.iceOnly();
+  await settle();
+  assert.ok(!third!.closed, "ICE alone is not the host's choice");
   second!.connect();
   await opening;
   assert.ok(first!.closed && third!.closed && !second!.closed, "the others go at once");
@@ -389,4 +400,33 @@ test("a twin's answer keeps only the public candidate on the host's lowest port"
   );
   const lan = "v=0\r\na=candidate:1 1 udp 2130706431 192.168.1.20 9788 typ host\r\n";
   assert.equal(twinAnswer(lan), lan, "no public candidate: the answer as it is");
+});
+
+test("a first peer connection that connects at once never sees a twin", async () => {
+  const { c } = twins(8, [], 1000);
+  const opening = c.open();
+  await settle();
+  assert.equal(TwinPeer.made.length, 1);
+  TwinPeer.made[0]!.connect();
+  await opening;
+  assert.equal(TwinPeer.made.length, 1);
+  c.close();
+});
+
+test("a dial knocks with 32 twins unless told, and one is none", async () => {
+  const many = twins(undefined);
+  const opening = many.c.open();
+  await settle();
+  assert.equal(TwinPeer.made.length, 32);
+  TwinPeer.made[5]!.connect();
+  await opening;
+  many.c.close();
+  const one = twins(1);
+  const alone = one.c.open();
+  await settle();
+  assert.equal(TwinPeer.made.length, 1);
+  assert.equal(TwinPeer.made[0]!.config.certificates, undefined, "no shared certificate to make");
+  TwinPeer.made[0]!.connect();
+  await alone;
+  one.c.close();
 });
