@@ -27,6 +27,8 @@ const GATHER_MS = 8000;
 const OPEN_MS = 90_000;
 /** Bytes waiting on `dg` past which a datagram is dropped, as a full UDP buffer drops it. */
 const DATAGRAM_BUFFER = 256 * 1024;
+/** The most peer connections one dial knocks with ([`RtcPlan.twins`]). */
+export const MAX_TWINS = 64;
 
 /** What the host publishes for its peer, and the plane a session goes to. */
 export interface RtcPlan {
@@ -49,6 +51,32 @@ export interface RtcPlan {
   /** Open the path but not the session: [`RtcCarrier.openControl`] starts it, so a page can
    *  time this path against another first. */
   deferControl?: boolean;
+  /** Peer connections that knock at once, one when unsaid. A NAT that picks a random port per
+   *  destination gives each its own mapping toward the host, and the host's probes need to hit
+   *  only one: N of them are found about N times sooner. They share a certificate and the
+   *  first one's ICE credentials, so the host sees one browser, and the first to connect is the
+   *  session. */
+  twins?: number;
+}
+
+/** The `a=ice-ufrag` and `a=ice-pwd` of `sdp`, or `null`. */
+export function iceCredentials(sdp: string): { ufrag: string; pwd: string } | null {
+  const ufrag = /^a=ice-ufrag:([^\r\n]+)/m.exec(sdp)?.[1];
+  const pwd = /^a=ice-pwd:([^\r\n]+)/m.exec(sdp)?.[1];
+  return ufrag && pwd ? { ufrag, pwd } : null;
+}
+
+/** `sdp` with every section's ICE credentials replaced by `creds`. */
+export function withIceCredentials(sdp: string, creds: { ufrag: string; pwd: string }): string {
+  return sdp.replace(/^a=ice-ufrag:[^\r\n]*/gm, `a=ice-ufrag:${creds.ufrag}`).replace(/^a=ice-pwd:[^\r\n]*/gm, `a=ice-pwd:${creds.pwd}`);
+}
+
+/** One peer connection of a dial, with its channels and the tracks it got. */
+interface Twin {
+  pc: RTCPeerConnection;
+  ctl: RTCDataChannel;
+  dg: RTCDataChannel;
+  tracks: MediaStreamTrack[];
 }
 
 /** Whether `answer` sends video: a video section with a port. A host that can't rejects it with
@@ -177,6 +205,10 @@ export function fingerprintOf(sdp: string): string | null {
 
 export class RtcCarrier implements Carrier {
   private pc: RTCPeerConnection | null = null;
+  /** The peer connections the dial in progress knocks with; the winner alone once it connects. */
+  private tries: Twin[] | null = null;
+  /** Ends the wait for a twin's ICE. */
+  private cancel: (() => void) | null = null;
   private ctlChannel: RTCDataChannel | null = null;
   private dg: RTCDataChannel | null = null;
   private live = false;
@@ -204,47 +236,86 @@ export class RtcCarrier implements Carrier {
   ) {}
 
   open(): Promise<void> {
-    const pc = new this.Peer({ iceServers: [{ urls: this.plan.iceServers }] });
-    this.pc = pc;
-    const ctl = pc.createDataChannel("ctl");
-    const dg = pc.createDataChannel("dg", { ordered: false, maxRetransmits: 0 });
-    if (this.plan.video) pc.addTransceiver("video", { direction: "recvonly" });
-    if (this.plan.audio) pc.addTransceiver("audio", { direction: "recvonly" });
-    if (this.plan.video || this.plan.audio) {
-      pc.ontrack = (e: RTCTrackEvent) => {
-        if (this.pc !== pc) return;
-        if (e.track.kind === "audio") {
-          this.audioTrack = e.track;
-          return this.plan.onAudio?.(e.track);
-        }
-        if (e.track.kind !== "video") return;
-        this.videoTrack = e.track;
-        // Hold nothing beyond what the path needs; the host's playout delay asks the same.
-        const r = e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number };
-        if ("jitterBufferTarget" in Object.getPrototypeOf(r)) r.jitterBufferTarget = 0;
-        else r.playoutDelayHint = 0;
-        this.plan.onVideo?.(e.track);
-      };
-    }
-    for (const c of [ctl, dg]) c.binaryType = "arraybuffer";
-    this.ctlChannel = ctl;
-    this.dg = dg;
-    return this.connect(pc, ctl, dg).catch((e) => {
+    const tries: Twin[] = [];
+    this.tries = tries;
+    return this.connect(tries).catch((e) => {
       // A close while it opened, as of a path the page chose against, is no failure to report.
-      const ours = this.pc === pc;
+      const ours = this.tries === tries;
       if (ours) this.stop();
-      pc.close();
+      for (const t of tries) t.pc.close();
       if (ours) console.error("punktfunk: WebRTC did not open", e);
       throw e;
     });
   }
 
-  private async connect(pc: RTCPeerConnection, ctl: RTCDataChannel, dg: RTCDataChannel): Promise<void> {
+  /** A peer connection with the channels and transceivers every offer of this plan has. */
+  private build(certificates?: RTCCertificate[]): Twin {
+    const pc = new this.Peer({ iceServers: [{ urls: this.plan.iceServers }], ...(certificates ? { certificates } : {}) });
+    const ctl = pc.createDataChannel("ctl");
+    const dg = pc.createDataChannel("dg", { ordered: false, maxRetransmits: 0 });
+    const twin: Twin = { pc, ctl, dg, tracks: [] };
+    if (this.plan.video) pc.addTransceiver("video", { direction: "recvonly" });
+    if (this.plan.audio) pc.addTransceiver("audio", { direction: "recvonly" });
+    if (this.plan.video || this.plan.audio) {
+      pc.ontrack = (e: RTCTrackEvent) => {
+        twin.tracks.push(e.track);
+        if (this.pc === pc) this.take(e.track, e.receiver);
+      };
+    }
+    for (const c of [ctl, dg]) c.binaryType = "arraybuffer";
+    return twin;
+  }
+
+  /** Show `track`, now that its peer connection carries the session. */
+  private take(track: MediaStreamTrack, receiver?: RTCRtpReceiver): void {
+    if (track.kind === "audio") {
+      this.audioTrack = track;
+      return this.plan.onAudio?.(track);
+    }
+    if (track.kind !== "video") return;
+    this.videoTrack = track;
+    // Hold nothing beyond what the path needs; the host's playout delay asks the same.
+    const r = (receiver ?? this.pc?.getReceivers().find((x) => x.track === track)) as
+      | (RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number })
+      | undefined;
+    if (r && "jitterBufferTarget" in Object.getPrototypeOf(r)) r.jitterBufferTarget = 0;
+    else if (r) r.playoutDelayHint = 0;
+    this.plan.onVideo?.(track);
+  }
+
+  /** `pc`'s offer, set as its local description: with `creds` in place of its own when given. */
+  private async offer(pc: RTCPeerConnection, creds?: { ufrag: string; pwd: string }): Promise<string> {
     const made = await pc.createOffer();
-    await pc.setLocalDescription(this.plan.audio && made.sdp ? { type: "offer", sdp: stereoOpus(made.sdp) } : made);
-    await gathered(pc);
-    const offer = pc.localDescription?.sdp;
+    let sdp = made.sdp ?? "";
+    if (this.plan.audio) sdp = stereoOpus(sdp);
+    if (creds) sdp = withIceCredentials(sdp, creds);
+    await pc.setLocalDescription({ type: "offer", sdp });
+    return pc.localDescription?.sdp ?? "";
+  }
+
+  private async connect(tries: Twin[]): Promise<void> {
+    const n = Math.max(1, Math.min(MAX_TWINS, Math.floor(this.plan.twins ?? 1)));
+    const certificates =
+      n > 1 ? [await this.Peer.generateCertificate({ name: "ECDSA", namedCurve: "P-256" } as EcKeyGenParams)] : undefined;
+    if (this.tries !== tries) throw new Error("closed while opening");
+    for (let i = 0; i < n; i++) tries.push(this.build(certificates));
+    const first = tries[0]!;
+    if (n === 1) this.pc = first.pc;
+    const made = await this.offer(first.pc);
+    await gathered(first.pc);
+    const offer = first.pc.localDescription?.sdp ?? made;
     if (!offer) throw new Error("no local description");
+    const creds = iceCredentials(offer);
+    // A twin the browser kept its own credentials for would knock as a stranger: let it go.
+    for (const twin of tries.slice(1)) {
+      const sdp = creds ? await this.offer(twin.pc, creds).catch(() => "") : "";
+      const kept = iceCredentials(sdp);
+      if (!creds || kept?.ufrag !== creds.ufrag || kept.pwd !== creds.pwd) {
+        twin.pc.close();
+        tries.splice(tries.indexOf(twin), 1);
+      }
+    }
+    if (n > 1) console.info(`punktfunk: WebRTC knocks with ${tries.length} of ${n} twins`);
     const r = await this.post(this.plan.signal, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -255,11 +326,24 @@ export class RtcCarrier implements Carrier {
     if (fingerprintOf(sdp) !== this.plan.certHash) {
       throw new Error("the answer's DTLS fingerprint is not the one the host attests");
     }
-    await pc.setRemoteDescription({ type: "answer", sdp });
+    await Promise.all(tries.map((t) => t.pc.setRemoteDescription({ type: "answer", sdp })));
     this.rtpVideo = !!this.plan.video && sendsVideo(sdp);
     this.rtpCodecs = this.rtpVideo ? answeredCodecs(sdp) : 0;
     this.rtpAudio = !!this.plan.audio && sendsAudio(sdp);
-    await opened([ctl, dg], this.plan.waitMs ?? OPEN_MS);
+    const waitMs = this.plan.waitMs ?? OPEN_MS;
+    const began = performance.now();
+    const winner = tries.length === 1 ? first : await this.firstConnected(tries, waitMs);
+    if (this.tries !== tries) throw new Error("closed while opening");
+    for (const t of tries) if (t !== winner) t.pc.close();
+    tries.splice(0, tries.length, winner);
+    if (this.pc !== winner.pc) {
+      this.pc = winner.pc;
+      for (const track of winner.tracks) this.take(track);
+    }
+    const { pc, ctl, dg } = winner;
+    this.ctlChannel = ctl;
+    this.dg = dg;
+    await opened([ctl, dg], Math.max(0, waitMs - (performance.now() - began)));
     if (this.pc !== pc) throw new Error("closed while opening");
     this.live = true;
     ctl.onmessage = (e: MessageEvent<ArrayBuffer>) => {
@@ -281,6 +365,34 @@ export class RtcCarrier implements Carrier {
       this.send({ tag: TAG.PING, sentMs: performance.now() });
     }, PING_MS);
     if (!this.plan.deferControl) this.openControl();
+  }
+
+  /** The first of `tries` whose ICE connects, or a rejection after `ms` or on a close. The
+   *  host's ICE takes the first pair nominated, so the rest must stop knocking at once. */
+  private firstConnected(tries: Twin[], ms: number): Promise<Twin> {
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.cancel = null;
+        for (const t of tries) t.pc.removeEventListener("iceconnectionstatechange", check);
+      };
+      const check = () => {
+        const won = tries.find((t) => t.pc.iceConnectionState === "connected" || t.pc.iceConnectionState === "completed");
+        if (!won) return;
+        done();
+        resolve(won);
+      };
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error("no twin's ICE connected"));
+      }, ms);
+      this.cancel = () => {
+        done();
+        reject(new Error("closed while opening"));
+      };
+      for (const t of tries) t.pc.addEventListener("iceconnectionstatechange", check);
+      check();
+    });
   }
 
   /** The path's round trip in ms: the lowest of `n` pings, each sent once the last came back
@@ -326,9 +438,11 @@ export class RtcCarrier implements Carrier {
   close(code?: number): void {
     const pc = this.pc;
     const live = this.live;
+    const tries = this.tries ?? [];
     if (live) this.send({ tag: TAG.CLOSE, code: code ?? 0, reason: "" });
     this.stop();
     if (pc) setTimeout(() => pc.close(), live ? 250 : 0);
+    for (const t of tries) if (t.pc !== pc) t.pc.close();
   }
 
   /** The peer connection's stats, for the overlay while media rides RTP tracks. */
@@ -378,7 +492,9 @@ export class RtcCarrier implements Carrier {
 
   private stop(): void {
     clearInterval(this.ping);
+    this.cancel?.();
     this.pc = null;
+    this.tries = null;
     this.ctlChannel = null;
     this.dg = null;
     this.live = false;
