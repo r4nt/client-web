@@ -658,7 +658,7 @@ test("a lost link redials the stream after 0, 1, 2, 4 and 8 s, then ends as lost
     assert.deepEqual(engine.current, REDIALING);
   }
   close(mod, -1);
-  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_lost") });
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_lost"), lost: true });
 });
 
 test("a path too small redials, and a redial the host leaves unanswered counts as failed", (t: TestContext) => {
@@ -1091,7 +1091,28 @@ test("a lost stream with no path to move to ends as lost, once the host's grace 
   assert.equal(engine.current.kind, "streaming", "one race's miss is no end");
   await ticked(t, LOST_MS);
   assert.deepEqual(reports.map((r) => [r.why, r.to, r.outcome]), [["lost", null, "no-path"]]);
-  assert.deepEqual(engine.current, { kind: "error", origin: "https://page.example/h/nowhere", message: english("ended_lost") });
+  assert.deepEqual(engine.current, { kind: "error", origin: "https://page.example/h/nowhere", message: english("ended_lost"), lost: true });
+});
+
+test("a lost stream's new connection that opens late is not cut off by the host's grace", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  opens.add("100.64.7.33");
+  t.after(() => opens.clear());
+  const { engine, mod, made } = streamingOver("slow-open");
+  Object.assign(engine, { direct: ["100.64.7.33"], address: "192.168.1.33", pingPath: async () => 40 });
+  const opening = (engine as unknown as { openMove: (...a: unknown[]) => { open(): Promise<void> } }).openMove;
+  Object.assign(engine, {
+    openMove: (...a: unknown[]) => {
+      const c = opening(...a);
+      return { ...c, open: () => new Promise<void>((r) => setTimeout(() => void c.open().then(r), LOST_MS)) };
+    },
+  });
+  const reports = reportsOf(engine);
+  close(mod, -1);
+  await ticked(t, LOST_MS + 2000);
+  assert.deepEqual(made, ["100.64.7.33"]);
+  assert.equal(engine.current.kind, "streaming");
+  assert.deepEqual(reports.map((r) => [r.why, r.to, r.outcome]), [["lost", "100.64.7.33", "moved"]]);
 });
 
 test("a lost stream races again until a path answers, as a phone's new network comes up", async (t) => {

@@ -236,7 +236,9 @@ export type EngineState =
   | { kind: "streaming"; origin: string; stats: SessionStats }
   /** The host stopped accepting this browser's credential — it was unpaired there. */
   | { kind: "forgotten"; origin: string }
-  | { kind: "error"; origin?: string; message: string; skew?: boolean };
+  /** `lost`: a stream's connection dropped and no move found a new one. The host's seat
+   *  still runs, so a new connection a little later finds it where it was. */
+  | { kind: "error"; origin?: string; message: string; skew?: boolean; lost?: true };
 
 /**
  * The options that can change between — or during — sessions, as opposed to the canvas and the
@@ -2028,13 +2030,13 @@ export class Engine {
         void this.move("lost").then((moved) => {
           if (moved || this.origin !== origin || this.redialLost()) return;
           this.stopSession();
-          this.set({ kind: "error", origin, message: words.ended_lost() });
+          this.set({ kind: "error", origin, message: words.ended_lost(), lost: true });
         });
         return;
       }
       if (this.redialLost()) return;
       this.stopSession();
-      return this.set({ kind: "error", origin, message: words.ended_lost() });
+      return this.set({ kind: "error", origin, message: words.ended_lost(), lost: true });
     }
     if (code === NEVER_OPENED) {
       this.stopSession();
@@ -2369,7 +2371,8 @@ export class Engine {
         () => true,
         () => false,
       );
-      const opened = await Promise.race([within(open, MOVE_OPEN_MS), grace]);
+      // A connection that began opening within the grace gets its full time to open.
+      const opened = await within(open, MOVE_OPEN_MS);
       if (!opened) move.fail();
       // Once open, the move's own clock bounds the host's answer; this is the backstop.
       const moved = (await within(move.done, 2 * ASK_MS)) ?? (move.fail(), false);
