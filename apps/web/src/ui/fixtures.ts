@@ -79,6 +79,7 @@ export const SCREENS = {
   "home-error": { kind: "home", hosts: [], adding: true, error: `"nope" is not an address — try something like 192.168.1.25` },
   "connecting": { kind: "connecting", origin: "https://192.168.1.25:47990", phase: "reaching" },
   "starting": { kind: "connecting", origin: "https://192.168.1.25:47990", phase: "starting" },
+  "reconnecting": { kind: "connecting", origin: "https://192.168.1.25:47990", phase: "reconnecting" },
   "accept": { kind: "accept", origin: "https://192.168.1.25:47990", url: "https://192.168.1.25:47990/api/v1/health" },
   "pair": { kind: "pair", origin: "https://192.168.1.25:47990", mode: "first" },
   "pair-again": { kind: "pair", origin: "https://192.168.1.25:47990", mode: "again" },
