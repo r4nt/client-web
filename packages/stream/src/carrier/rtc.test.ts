@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
-import { answeredCodecs, fingerprintOf, gathered, iceCredentials, RtcCarrier, type RtcPlan, type RtpTotals, rtpTotals, rtpWindow, sendsAudio, sendsVideo, stereoOpus, withIceCredentials } from "./rtc.ts";
+import { answeredCodecs, fingerprintOf, gathered, iceCredentials, RtcCarrier, type RtcPlan, type RtpTotals, rtpTotals, rtpWindow, sendsAudio, sendsVideo, stereoOpus, twinAnswer, withIceCredentials } from "./rtc.ts";
 
 const HOST_HASH = "ab".repeat(32);
 const answerWith = (hash: string) =>
@@ -369,4 +369,24 @@ test("gathering waits past a public IPv6 candidate for the IPv4 one the host can
   found("srflx", "203.0.113.7");
   await Promise.resolve();
   assert.equal(done, true);
+});
+
+test("a twin's answer keeps only the public candidate on the host's lowest port", () => {
+  const answer =
+    "v=0\r\nm=application 9 x\r\na=ice-ufrag:h\r\n" +
+    "a=candidate:1 1 udp 2130706431 192.168.1.20 9788 typ host\r\n" +
+    "a=candidate:2 1 udp 1694498815 203.0.113.9 9788 typ srflx raddr 192.168.1.20 rport 9788\r\n" +
+    "a=candidate:3 1 udp 1694498815 203.0.113.9 9787 typ srflx raddr 192.168.1.20 rport 9787\r\n" +
+    "a=candidate:4 1 udp 1694498815 203.0.113.9 9787 typ srflx raddr 192.168.1.20 rport 9787\r\n" +
+    "a=candidate:5 1 udp 1694498815 2001:db8::9 9700 typ srflx raddr :: rport 9700\r\n" +
+    "a=end-of-candidates\r\n";
+  assert.equal(
+    twinAnswer(answer),
+    "v=0\r\nm=application 9 x\r\na=ice-ufrag:h\r\n" +
+      "a=candidate:3 1 udp 1694498815 203.0.113.9 9787 typ srflx raddr 192.168.1.20 rport 9787\r\n" +
+      "a=candidate:4 1 udp 1694498815 203.0.113.9 9787 typ srflx raddr 192.168.1.20 rport 9787\r\n" +
+      "a=end-of-candidates\r\n",
+  );
+  const lan = "v=0\r\na=candidate:1 1 udp 2130706431 192.168.1.20 9788 typ host\r\n";
+  assert.equal(twinAnswer(lan), lan, "no public candidate: the answer as it is");
 });

@@ -72,6 +72,22 @@ export function withIceCredentials(sdp: string, creds: { ufrag: string; pwd: str
   return sdp.replace(/^a=ice-ufrag:[^\r\n]*/gm, `a=ice-ufrag:${creds.ufrag}`).replace(/^a=ice-pwd:[^\r\n]*/gm, `a=ice-pwd:${creds.pwd}`);
 }
 
+/** `answer` for a twin: only its public candidate on the lowest port, the socket the host's
+ *  probes sweep first. Each candidate a twin checks takes a port of the carrier's NAT, and a
+ *  carrier lets one phone hold only so many; the host's other candidates are the first peer
+ *  connection's. An answer without public candidates stays as it is. */
+export function twinAnswer(answer: string): string {
+  const srflx = (line: string) => {
+    const w = line.slice("a=candidate:".length).split(/\s+/);
+    return w[6] === "typ" && w[7] === "srflx" && !w[4]!.includes(":") ? Number(w[5]) : null;
+  };
+  const lines = answer.split(/(?<=\n)/);
+  const ports = lines.filter((l) => l.startsWith("a=candidate:")).map(srflx).filter((p): p is number => p !== null);
+  if (!ports.length) return answer;
+  const lowest = Math.min(...ports);
+  return lines.filter((l) => !l.startsWith("a=candidate:") || srflx(l) === lowest).join("");
+}
+
 /** One peer connection of a dial, with its channels and the tracks it got. */
 interface Twin {
   pc: RTCPeerConnection;
@@ -327,7 +343,9 @@ export class RtcCarrier implements Carrier {
     if (fingerprintOf(sdp) !== this.plan.certHash) {
       throw new Error("the answer's DTLS fingerprint is not the one the host attests");
     }
-    await Promise.all(tries.map((t) => t.pc.setRemoteDescription({ type: "answer", sdp })));
+    await Promise.all(
+      tries.map((t) => t.pc.setRemoteDescription({ type: "answer", sdp: t === first ? sdp : twinAnswer(sdp) })),
+    );
     this.rtpVideo = !!this.plan.video && sendsVideo(sdp);
     this.rtpCodecs = this.rtpVideo ? answeredCodecs(sdp) : 0;
     this.rtpAudio = !!this.plan.audio && sendsAudio(sdp);
