@@ -19,8 +19,9 @@ export const PING_WAIT_MS = 500;
 /** Pings in a row without a pong before the bridge counts as gone. The host's bridge answers
  *  every one, the first included. */
 const UNANSWERED = 10;
-/** How long ICE may gather before the offer goes with what it has. A public (`srflx`) candidate
- *  ends the wait early: it is the one a host behind NAT needs to punch through. */
+/** How long ICE may gather before the offer goes with what it has. A public IPv4 (`srflx`)
+ *  candidate ends the wait early: the host probes its port to punch through its NAT, and an
+ *  IPv6 one gives it nothing to probe. */
 const GATHER_MS = 8000;
 /** How long the channels may take to open once the answer is in, unless the plan says: punching
  *  into a home behind NAT from a mobile network can take tens of seconds. */
@@ -507,9 +508,9 @@ export class RtcCarrier implements Carrier {
   }
 }
 
-/** ICE gathering done, a public candidate found, or `GATHER_MS` gone: the offer carries what
- *  was found. */
-function gathered(pc: RTCPeerConnection): Promise<void> {
+/** ICE gathering done, a public IPv4 candidate found, or `GATHER_MS` gone: the offer carries
+ *  what was found. */
+export function gathered(pc: RTCPeerConnection): Promise<void> {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
@@ -523,7 +524,7 @@ function gathered(pc: RTCPeerConnection): Promise<void> {
     };
     const candidate = (e: Event) => {
       const c = (e as RTCPeerConnectionIceEvent).candidate;
-      if (c?.type === "srflx") done();
+      if (c?.type === "srflx" && c.address && !c.address.includes(":")) done();
     };
     const timer = setTimeout(done, GATHER_MS);
     pc.addEventListener("icegatheringstatechange", check);
