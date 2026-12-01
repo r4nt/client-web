@@ -19,6 +19,9 @@ export const PING_WAIT_MS = 500;
 /** Pings in a row without a pong before the bridge counts as gone. The host's bridge answers
  *  every one, the first included. */
 const UNANSWERED = 10;
+/** How long ICE may stay disconnected before the path counts as gone. A phone that changed
+ *  networks never heals its old path, and the move onto a new one starts sooner. */
+export const DISCONNECTED_MS = 3000;
 /** How long ICE may gather before the offer goes with what it has. A public IPv4 (`srflx`)
  *  candidate ends the wait early: the host probes its port to punch through its NAT, and an
  *  IPv6 one gives it nothing to probe. */
@@ -378,8 +381,11 @@ export class RtcCarrier implements Carrier {
       if (this.pc === pc && this.live) this.end(-1, "");
     };
     ctl.onclose = lost;
+    let disconnected: ReturnType<typeof setTimeout> | undefined;
     pc.onconnectionstatechange = () => {
+      clearTimeout(disconnected);
       if (pc.connectionState === "failed" || pc.connectionState === "closed") lost();
+      else if (pc.connectionState === "disconnected") disconnected = setTimeout(lost, DISCONNECTED_MS);
     };
     this.ping = setInterval(() => {
       if (this.unanswered >= UNANSWERED) return this.end(-1, "");
