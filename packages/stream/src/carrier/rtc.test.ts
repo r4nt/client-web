@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
-import { answeredCodecs, fingerprintOf, iceCredentials, RtcCarrier, type RtcPlan, type RtpTotals, rtpTotals, rtpWindow, sendsAudio, sendsVideo, stereoOpus, withIceCredentials } from "./rtc.ts";
+import { answeredCodecs, fingerprintOf, gathered, iceCredentials, RtcCarrier, type RtcPlan, type RtpTotals, rtpTotals, rtpWindow, sendsAudio, sendsVideo, stereoOpus, withIceCredentials } from "./rtc.ts";
 
 const HOST_HASH = "ab".repeat(32);
 const answerWith = (hash: string) =>
@@ -351,4 +351,22 @@ test("closing while twins knock lets every one of them go", async () => {
   c.close();
   await assert.rejects(opening);
   assert.ok(TwinPeer.made.every((p) => p.closed));
+});
+
+test("gathering waits past a public IPv6 candidate for the IPv4 one the host can probe", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pc = Object.assign(new EventTarget(), { iceGatheringState: "gathering" });
+  let done = false;
+  void gathered(pc as unknown as RTCPeerConnection).then(() => (done = true));
+  const found = (type: string, address: string) => {
+    const e = Object.assign(new Event("icecandidate"), { candidate: { type, address } });
+    pc.dispatchEvent(e);
+  };
+  found("host", "192.168.1.20");
+  found("srflx", "2001:db8::7");
+  await Promise.resolve();
+  assert.equal(done, false, "an IPv6 public candidate is no reason to stop");
+  found("srflx", "203.0.113.7");
+  await Promise.resolve();
+  assert.equal(done, true);
 });
