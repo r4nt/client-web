@@ -253,7 +253,7 @@ class App {
       back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
       play: (entry, profile) => this.play(entry, undefined, profile),
       pickProfile: (id) => this.pickProfile(id),
-      unlock: (secret, stay) => this.unlock(secret, stay),
+      unlock: (secret, stay, leaveDesk) => this.unlock(secret, stay, leaveDesk),
       setHidden: (entry, hidden, as) => this.setHidden(entry, hidden, as),
       openHidden: (on) => void this.openHidden(on),
       switchProfile: (origin) => this.switchProfile(origin),
@@ -493,10 +493,10 @@ class App {
         const dial = this.lastPlay;
         // The console prompts by itself: it hears the host's sentence as its session's end.
         if (!this.web) {
-          return this.show({ kind: "unlock", origin: s.origin, host: this.nameOf(s.origin), name: "", form: "password", ...(s.said ? { error: s.said } : {}) });
+          return this.show({ kind: "unlock", origin: s.origin, host: this.nameOf(s.origin), name: "", form: "password", ...(s.said ? { error: s.said } : {}), ...(s.atDesk ? { atDesk: s.atDesk } : {}) });
         }
         // Not from inside this listener: the prompt puts the engine back on `ready`.
-        queueMicrotask(() => void this.reprompt(s.origin, s.host, dial, s.said));
+        queueMicrotask(() => void this.reprompt(s.origin, s.host, dial, s.said, s.atDesk));
         return;
       }
       case "streaming": {
@@ -1373,7 +1373,7 @@ class App {
   }
 
   /** `unlock` is what the prompt took, for this dial alone: `lastPlay` never holds it. */
-  private dial(entry?: LibraryEntry, profile?: string, unlock?: { secret: string; stay: boolean }): void {
+  private dial(entry?: LibraryEntry, profile?: string, unlock?: { secret: string; stay: boolean; leaveDesk?: boolean }): void {
     this.gate = null;
     this.endNotice = undefined;
     this.lastPlay = { ...(entry ? { entry } : {}), ...(profile ? { profile } : {}) };
@@ -1502,10 +1502,11 @@ class App {
     this.gateShow(gate, { kind: "unlock", origin: gate.origin, host: this.nameOf(gate.origin), name: row.display_name, form });
   }
 
-  /** The prompt's answer: the dial it stood in front of, with what was typed. */
-  private unlock(secret: string, stay: boolean): void {
+  /** The prompt's answer: the dial it stood in front of, with what was typed, and whether to
+   *  sign the account out at the host's own screen first. */
+  private unlock(secret: string, stay: boolean, leaveDesk?: boolean): void {
     const gate = this.gate;
-    if (gate?.unlock) this.dial(gate.play?.entry, gate.unlock, { secret, stay });
+    if (gate?.unlock) this.dial(gate.play?.entry, gate.unlock, { secret, stay, ...(leaveDesk ? { leaveDesk } : {}) });
   }
 
   /**
@@ -1513,7 +1514,7 @@ class App {
    * what was typed. The form is the profile's fresh row's, the password when the list names
    * none. A dial that named no profile has nothing to prompt for, and says so.
    */
-  private async reprompt(origin: string, host: Host, dial: Play | null, said?: string): Promise<void> {
+  private async reprompt(origin: string, host: Host, dial: Play | null, said?: string, atDesk?: true): Promise<void> {
     let rows: ReadonlyArray<ListedProfile> | null = null;
     try {
       rows = await host.profiles();
@@ -1534,7 +1535,7 @@ class App {
     if (id) {
       const form = (row ? unlockForm(unlockNeed(row["unlock"])) : null) ?? "password";
       gate.unlock = id;
-      gate.screen = { kind: "unlock", origin, host: this.nameOf(origin), name: row?.display_name ?? id, form, ...(said ? { error: sentence(said) } : {}) };
+      gate.screen = { kind: "unlock", origin, host: this.nameOf(origin), name: row?.display_name ?? id, form, ...(said ? { error: sentence(said) } : {}), ...(atDesk ? { atDesk } : {}) };
     }
     this.gate = gate;
     // `ready` again, with the gate's screen in front of it.

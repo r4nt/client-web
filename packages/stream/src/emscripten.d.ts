@@ -106,6 +106,8 @@ export interface PunktfunkModule {
   /** The secret the next `Hello` sends after itself: `len` bytes of UTF-8 at `ptr`, and whether
    *  to stay signed in. `0` when the wire refuses it. */
   _pf_session_unlock?(ptr: number, len: number, stay: number): number;
+  /** Ask the held unlock to sign the account out at the host's own screen. `0` with none held. */
+  _pf_session_unlock_leave_desk?(): number;
   /** `Pending` frames since `Hello`: the host admitted this device and holds the dial. */
   _pf_session_pending?(): number;
   /** Drain the ring and hand each finished access unit to the page. Returns how many. */

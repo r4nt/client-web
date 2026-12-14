@@ -115,7 +115,9 @@ type ScreenBody =
   | { kind: "seat"; origin: string; title: string; detail?: string }
   /** Profile `name` on `host` opens with its PIN or its account password (`form`), asked
    *  before the dial. `error` is the host's sentence for one it refused. */
-  | { kind: "unlock"; origin: string; host: string; name: string; form: UnlockForm; error?: string }
+  /** `atDesk`: the host refused because the account is signed in at its own screen, so the
+   *  prompt offers to sign it out there. */
+  | { kind: "unlock"; origin: string; host: string; name: string; form: UnlockForm; error?: string; atDesk?: true }
   /**
    * The host answered, but it is not the host that was paired with. Its own screen, not an
    * error card: this is either a machine that was reinstalled or someone standing in the way of
@@ -228,7 +230,8 @@ export interface Actions {
   pickProfile(id: string): void;
   /** The unlock prompt's answer: dial with `secret`, a PIN's digits or a password, and ask the
    *  host to keep this device signed in when `stay`. */
-  unlock(secret: string, stay: boolean): void;
+  /** `leaveDesk` signs the account out at the host's own screen before it streams. */
+  unlock(secret: string, stay: boolean, leaveDesk?: boolean): void;
   /** Hide (`hidden`) or show a title for the profile its shelf plays as, or for `as` when the
    *  caller names it. The shelf follows a yes at once. Resolves to whether the host took it
    *  and the line to say. */

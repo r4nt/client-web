@@ -103,6 +103,15 @@ export const SCREENS = {
   "unlock-refused": { kind: "unlock", origin, host: "Living room", name: "Kid", form: "pin", error: "That isn't this profile's PIN." },
   "unlock-wait": { kind: "unlock", origin, host: "Living room", name: "Kid", form: "pin", error: "Too many wrong PINs. Try again in 3 minutes." },
   "unlock-password": { kind: "unlock", origin, host: "Living room", name: "Mia", form: "password" },
+  "unlock-at-desk": {
+    kind: "unlock",
+    origin,
+    host: "Living room",
+    name: "Mia",
+    form: "password",
+    error: "mia is signed in at the host itself. Try again once they have signed out.",
+    atDesk: true,
+  },
   "opening": { kind: "connecting", origin, phase: "opening", host: "Living room" },
   "link": { kind: "link", name: "Desk", address: "192.168.1.21", launch: "steam:570" },
   "trust": {

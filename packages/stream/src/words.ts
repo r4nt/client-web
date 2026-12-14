@@ -126,6 +126,15 @@ export function hostSaid(json: string): string {
   }
 }
 
+/** The message id of a refusal as [`hostSaid`] takes it; empty when it named none. */
+export function hostSaidId(json: string): string {
+  try {
+    return (JSON.parse(json) as { id?: string }).id ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /** The host's message `id` in the page's language, else `english`. */
 export function hostWord<E extends string | null | undefined>(
   id: string | null | undefined,

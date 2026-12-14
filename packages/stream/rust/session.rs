@@ -392,6 +392,19 @@ pub unsafe extern "C" fn pf_session_unlock(ptr: *const u8, len: u32, stay: i32) 
     i32::from(held)
 }
 
+/// Ask the unlock held for the next `Hello` to sign the account out at the host's own screen
+/// before its seat starts. `0` when none is held.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_session_unlock_leave_desk() -> i32 {
+    UNLOCK.with(|u| match u.borrow_mut().as_mut() {
+        Some(unlock) => {
+            unlock.leave_desk = true;
+            1
+        }
+        None => 0,
+    })
+}
+
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
 /// the dial, for an approval or while a profile's desktop starts.
 #[unsafe(no_mangle)]

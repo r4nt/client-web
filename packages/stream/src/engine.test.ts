@@ -943,6 +943,45 @@ test("an unlock goes to wasm with its dial, wiped from the page's heap and never
   assert.ok(!calls.includes("_pf_console_unlock"), "the console's prompt is not asked for one");
 });
 
+test("a refusal because the account is signed in at the host marks the prompt", () => {
+  const { engine, mod } = engineIn("ready");
+  const host = {};
+  Object.assign(engine, { host });
+  engine.startStream({ width: 1280, height: 720, profile: "jane" });
+  const said = "jdoe is signed in at the host itself. Try again once they have signed out.";
+  refuse(mod, LOCKED, said, "apierr_account_at_desk", { account: "jdoe" });
+  const s = engine.current;
+  assert.equal(s.kind, "profile-locked");
+  assert.equal(s.kind === "profile-locked" && s.atDesk, true);
+  // Any other refusal at the prompt offers nothing more.
+  engine.startStream({ width: 1280, height: 720, profile: "jane", unlock: { secret: "pw", stay: false } });
+  refuse(mod, LOCKED, "That isn't jdoe's password.", "apierr_credential_wrong");
+  const again = engine.current;
+  assert.equal(again.kind === "profile-locked" && "atDesk" in again, false);
+});
+
+test("an unlock that signs out at the host asks wasm for it with the password", () => {
+  const dial = (leaveDesk?: true) => {
+    const { engine, mod } = engineIn("ready");
+    const order: string[] = [];
+    Object.assign(mod, {
+      _pf_session_unlock: () => {
+        order.push("unlock");
+        return 1;
+      },
+      _pf_session_unlock_leave_desk: () => {
+        order.push("leave");
+        return 1;
+      },
+    });
+    engine.startStream({ width: 1280, height: 720, profile: "jane", unlock: { secret: "pw", stay: false, ...(leaveDesk ? { leaveDesk } : {}) } });
+    assert.equal(engine.current.kind, "starting");
+    return order;
+  };
+  assert.deepEqual(dial(true), ["unlock", "leave"]);
+  assert.deepEqual(dial(), ["unlock"], "a plain unlock never asks");
+});
+
 test("a dial without an unlock takes what the console's prompt typed", () => {
   const { engine, calls } = engineIn("ready");
   engine.startStream({ width: 1280, height: 720, profile: "kid" });
