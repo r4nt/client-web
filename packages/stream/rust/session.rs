@@ -357,6 +357,8 @@ thread_local! {
     /// What opens the profile the next `Hello` names. That `Hello` announces it, the answer to
     /// the host's `AuthChallenge` sends it, and a reset wipes it.
     static UNLOCK: RefCell<Option<ProfileUnlock>> = const { RefCell::new(None) };
+    /// The next `Hello` asks to take its profile's seat over. Read once, by that `Hello`.
+    static TAKE_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The page prompts when the host closes with `profile-locked`. Without this the host tells
@@ -403,6 +405,13 @@ pub extern "C" fn pf_session_unlock_leave_desk() -> i32 {
         }
         None => 0,
     })
+}
+
+/// Whether the next `Hello` asks to take its profile's seat over from another device: `on` is
+/// non-zero. A redirect's or a redial's `Hello` never asks.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_session_take_over(on: i32) {
+    TAKE_OVER.with(|t| t.set(on != 0));
 }
 
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
@@ -624,6 +633,7 @@ pub unsafe extern "C" fn pf_session_hello(
             features,
             profile,
             access_only: false,
+            take_over: TAKE_OVER.with(std::cell::Cell::take),
             // One canvas, one screen.
             screens: Vec::new(),
             view: None,

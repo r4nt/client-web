@@ -108,6 +108,7 @@ export interface PunktfunkModule {
   _pf_session_unlock?(ptr: number, len: number, stay: number): number;
   /** Ask the held unlock to sign the account out at the host's own screen. `0` with none held. */
   _pf_session_unlock_leave_desk?(): number;
+  _pf_session_take_over?(on: number): void;
   /** `Pending` frames since `Hello`: the host admitted this device and holds the dial. */
   _pf_session_pending?(): number;
   /** Drain the ring and hand each finished access unit to the page. Returns how many. */

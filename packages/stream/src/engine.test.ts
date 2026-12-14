@@ -152,6 +152,7 @@ const TOKENS: Record<number, string> = {
   0x64: "denied",
   0x68: "setup-failed",
   0x69: "access-expired",
+  0x6e: "seat-occupied",
   0x6f: "seat-unavailable",
   0x73: "path-shrank",
   0x74: "profile-locked",
@@ -980,6 +981,21 @@ test("an unlock that signs out at the host asks wasm for it with the password", 
   };
   assert.deepEqual(dial(true), ["unlock", "leave"]);
   assert.deepEqual(dial(), ["unlock"], "a plain unlock never asks");
+});
+
+test("a seat another device streams marks the error, and a take-over dial asks wasm for it", () => {
+  const { engine, mod } = engineIn("ready");
+  Object.assign(engine, { host: {} });
+  const asked: number[] = [];
+  Object.assign(mod, { _pf_session_take_over: (on: number) => asked.push(on) });
+  engine.startStream({ width: 1280, height: 720, profile: "kid" });
+  refuse(mod, 0x6e, "Someone is already playing as that profile.");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: "Someone is already playing as that profile.", occupied: true });
+
+  engine.leave();
+  engine.startStream({ width: 1280, height: 720, profile: "kid", takeOver: true });
+  assert.equal(engine.current.kind, "starting");
+  assert.deepEqual(asked, [0, 1], "each dial says, so a take-over never rides a later one");
 });
 
 test("a dial without an unlock takes what the console's prompt typed", () => {

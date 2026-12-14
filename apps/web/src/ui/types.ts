@@ -182,7 +182,8 @@ type ScreenBody =
   /** The gamepad console draws this one; the web shell stays out of its way. */
   | { kind: "console" }
   /** `retry` marks an error worth trying again from, which most network ones are. */
-  | { kind: "error"; head: string; text: string; retry?: boolean };
+  /** `takeOver`: another device streams the profile, and the card offers to stream here. */
+  | { kind: "error"; head: string; text: string; retry?: boolean; takeOver?: true };
 
 /** The sidebar's destinations. Flows on the way to a host (pairing, trust, errors) sit under
  *  Hosts; the stream has no frame at all. */
@@ -221,6 +222,8 @@ export interface Actions {
   cancelRequest(): void;
   /** Re-check a host after its certificate has been accepted. */
   retry(): void;
+  /** Dial the stream that was refused again, ending the other device's stream on its seat. */
+  takeOver(): void;
   back(): void;
   /** Stream a title from the open shelf, or its host's desktop. Connects first when the shelf's
    *  host is not connected. `profile` is a pick the console already made; without it the box's

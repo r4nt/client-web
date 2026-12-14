@@ -238,8 +238,9 @@ export type EngineState =
   /** The host stopped accepting this browser's credential — it was unpaired there. */
   | { kind: "forgotten"; origin: string }
   /** `lost`: a stream's connection dropped and no move found a new one. The host's seat
-   *  still runs, so a new connection a little later finds it where it was. */
-  | { kind: "error"; origin?: string; message: string; skew?: boolean; lost?: true };
+   *  still runs, so a new connection a little later finds it where it was. `occupied`: another
+   *  device streams the profile's seat, which a dial with `takeOver` ends. */
+  | { kind: "error"; origin?: string; message: string; skew?: boolean; lost?: true; occupied?: true };
 
 /**
  * The options that can change between — or during — sessions, as opposed to the canvas and the
@@ -518,6 +519,9 @@ export interface StreamOptions {
    *  dial's `Hello`, and not kept. Unset sends what the console's own prompt typed, if any.
    *  `leaveDesk` asks the host to sign the account out at its own screen first. */
   unlock?: { secret: string; stay?: boolean; leaveDesk?: boolean };
+  /** End another device's stream on the profile's seat and stream here. This dial alone asks:
+   *  a redirect or a redial after it never does. */
+  takeOver?: boolean;
 }
 
 export class Engine {
@@ -1002,9 +1006,11 @@ export class Engine {
    */
   startStream(opts: StreamOptions): void {
     if (!this.origin || (this.state.kind !== "ready" && this.state.kind !== "profile-locked")) return;
-    // The unlock goes to wasm now and is not kept: a restart or a redirect dials without it.
-    const { unlock, ...stream } = opts;
+    // The unlock and a take-over go to wasm now and are not kept: a restart or a redirect dials
+    // without them.
+    const { unlock, takeOver, ...stream } = opts;
     this.unlocking = this.holdUnlock(unlock);
+    this.mod._pf_session_take_over?.(takeOver ? 1 : 0);
     this.refused = 0;
     this.fellBackFrom = 0;
     this.redial = new Redial();
@@ -2118,7 +2124,7 @@ export class Engine {
           ? words.reject_access_expired()
           : said || ended(code);
     this.stopSession();
-    this.set({ kind: "error", origin, message });
+    this.set({ kind: "error", origin, message, ...(token === "seat-occupied" ? { occupied: true as const } : {}) });
   }
 
   /** Core's token for close `code` (`punktfunk_core::reject`), empty for a code core does not

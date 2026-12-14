@@ -149,6 +149,13 @@ export const SCREENS = {
   "settings": { kind: "settings", values: DEFAULTS, streaming: false },
   "settings-streaming": { kind: "settings", values: DEFAULTS, streaming: true },
   // The screen app.ts shows when a host does not answer.
+  "error-occupied": {
+    kind: "error",
+    head: "Something went wrong",
+    text: "Someone is already playing as that profile.",
+    retry: true,
+    takeOver: true,
+  },
   "error": {
     kind: "error",
     head: m.browser_no_answer_title(),

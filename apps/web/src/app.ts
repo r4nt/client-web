@@ -173,6 +173,9 @@ class App {
   private resumeOnReady: Play | null = null;
   /** The stream that dropped into the error on screen, which "Try again" brings back. */
   private dropped: Play | null = null;
+  /** The profile whose seat the next dial takes over from another device, until a stream
+   *  starts or the dial ends in an error: a prompt for its unlock on the way keeps it. */
+  private takeOverFor: string | null = null;
   /** A stream that dropped being dialled again, the stream it was, and the next dial's timer. */
   private rejoin: Rejoin | null = null;
   private rejoinPlay: Play | null = null;
@@ -248,6 +251,15 @@ class App {
         if (this.dropped) this.resumeOnReady = this.dropped;
         this.dropped = null;
         if ("origin" in s && s.origin) this.reconnect(s.origin);
+      },
+      takeOver: () => {
+        const s = engine.current;
+        const play = this.dropped;
+        this.dropped = null;
+        if (!play?.profile || !("origin" in s && s.origin)) return;
+        this.takeOverFor = play.profile;
+        this.resumeOnReady = play;
+        this.reconnect(s.origin);
       },
       // Leaving the profile gate goes back to the host, not away from it.
       back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
@@ -367,6 +379,7 @@ class App {
       this.settingsOpen = false;
       if (s.kind === "error") this.dropped = this.lastPlay;
     }
+    if (s.kind === "error" && was !== "error") this.takeOverFor = null;
     // A dropped stream is dialled again for a while before its error shows. The ready host's
     // own case below starts the stream again.
     const step = rejoinStep(this.rejoin, s, was, Date.now());
@@ -386,6 +399,7 @@ class App {
     this.quiet = false;
     switch (s.kind) {
       case "idle":
+        this.takeOverFor = null;
         this.windowed();
         this.browseOnReady = false;
         this.stopPolling();
@@ -500,6 +514,7 @@ class App {
         return;
       }
       case "streaming": {
+        this.takeOverFor = null;
         const live = pageShortcuts(this.prefs.shortcuts);
         const menuHint = this.menuOpen ? menuHintText(live) : undefined;
         return this.show({
@@ -526,6 +541,7 @@ class App {
               : m.common_error(),
           text: s.skew ? `${sentence(s.message)} ${m.browser_skew_hint()}` : sentence(s.message),
           retry: !s.skew,
+          ...(s.occupied && this.dropped?.profile ? { takeOver: true as const } : {}),
         });
       }
     }
@@ -1382,6 +1398,7 @@ class App {
       ...(entry ? { launch: entry } : {}),
       ...(profile ? { profile } : {}),
       ...(unlock ? { unlock } : {}),
+      ...(profile && profile === this.takeOverFor ? { takeOver: true } : {}),
     });
   }
 
