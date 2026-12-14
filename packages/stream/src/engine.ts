@@ -37,7 +37,7 @@ import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { RtcCarrier, type RtpTotals, rtpTotals, rtpWindow } from "./carrier/rtc.ts";
 import { directHosts, pingWt, type Probe, RACE_MS, raceWebTransport, within, type Won } from "./carrier/race.ts";
 import { passFor, serverFetch, TooMany } from "./pass.ts";
-import { hostSaid, hostWord, words } from "./words.ts";
+import { hostSaid, hostSaidId, hostWord, words } from "./words.ts";
 import { ended, NEVER_OPENED, sessionEnd } from "./session-close.ts";
 import { Redial } from "./session-end.ts";
 
@@ -222,9 +222,10 @@ export type EngineState =
    *  running on the host. */
   | { kind: "starting"; origin: string; opening?: boolean; lost?: boolean }
   /** The host wants the profile's unlock before it streams: a PIN or an account password.
-   *  `said` is its sentence for an unlock it refused; unset, it only asks. `startStream` with
-   *  an `unlock` dials again, and `leave` goes back to `ready`. */
-  | { kind: "profile-locked"; origin: string; host: Host; said?: string }
+   *  `said` is its sentence for an unlock it refused; unset, it only asks. `atDesk`: it refused
+   *  because the account is signed in at the host's own screen, which `unlock.leaveDesk` ends.
+   *  `startStream` with an `unlock` dials again, and `leave` goes back to `ready`. */
+  | { kind: "profile-locked"; origin: string; host: Host; said?: string; atDesk?: true }
   | { kind: "streaming"; origin: string; stats: SessionStats }
   /** The host stopped accepting this browser's credential — it was unpaired there. */
   | { kind: "forgotten"; origin: string }
@@ -507,8 +508,9 @@ export interface StreamOptions {
   /** The id of the profile to play as; unset lets the host pick (`profiles.ts`). */
   profile?: string;
   /** What opens that profile, as the prompt took it (`unlock.ts`): sent once, behind this
-   *  dial's `Hello`, and not kept. Unset sends what the console's own prompt typed, if any. */
-  unlock?: { secret: string; stay?: boolean };
+   *  dial's `Hello`, and not kept. Unset sends what the console's own prompt typed, if any.
+   *  `leaveDesk` asks the host to sign the account out at its own screen first. */
+  unlock?: { secret: string; stay?: boolean; leaveDesk?: boolean };
 }
 
 export class Engine {
@@ -703,7 +705,7 @@ export class Engine {
     mod.__pfOnDeviceFailed = () => this.onDeviceFailed();
     mod.__pfOnCtlReady = () => this.onControlStream();
     mod.__pfOnClosed = (code, reason) => this.onClosed(code, reason);
-    mod.__pfOnRefused = (code, said) => this.onClosed(code, hostSaid(said));
+    mod.__pfOnRefused = (code, said) => this.onClosed(code, hostSaid(said), hostSaidId(said));
     mod.__pfOnRedirect = (port, certHash) => this.onRedirect(port, certHash);
     mod.__pfOnLaunchNotice = (verdict) => {
       this.launchNotice = { text: hostSaid(verdict), at: performance.now() };
@@ -1036,7 +1038,8 @@ export class Engine {
     const p = this.mod._malloc(bytes.length);
     try {
       this.mod.HEAPU8.set(bytes, p);
-      return this.mod._pf_session_unlock?.(p, bytes.length, given.stay ? 1 : 0) === 1;
+      const held = this.mod._pf_session_unlock?.(p, bytes.length, given.stay ? 1 : 0) === 1;
+      return held && (!given.leaveDesk || this.mod._pf_session_unlock_leave_desk?.() === 1);
     } finally {
       this.mod.HEAPU8.fill(0, p, p + bytes.length);
       bytes.fill(0);
@@ -2042,7 +2045,7 @@ export class Engine {
    * opened names the port to check, or the page's server for the bridge. A close in `idle` is
    * this engine's own `disconnect`.
    */
-  private onClosed(code: number, reason: string): void {
+  private onClosed(code: number, reason: string, id = ""): void {
     const origin = this.origin;
     const s = this.state;
     if (!origin || s.kind === "idle") return;
@@ -2126,7 +2129,14 @@ export class Engine {
     if (end.kind === "locked") {
       this.stopSession();
       this.pendingStream = null;
-      return this.set({ kind: "profile-locked", origin, host: end.host, ...(heard ? { said: heard } : {}) });
+      const atDesk = id === "apierr_account_at_desk";
+      return this.set({
+        kind: "profile-locked",
+        origin,
+        host: end.host,
+        ...(heard ? { said: heard } : {}),
+        ...(atDesk ? { atDesk } : {}),
+      });
     }
     if (end.kind === "denied") return this.set({ kind: "forgotten", origin });
     // The code of a close with no name goes to the log a player sends, never to the screen.

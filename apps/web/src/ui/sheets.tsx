@@ -99,7 +99,8 @@ const UNLOCK_PROBLEMS = {
 /**
  * A profile's PIN or its account password, typed masked before the dial. The line under the
  * field is the host's sentence for one it refused, or why this one can't be sent. Nothing typed
- * outlives the sheet.
+ * outlives the sheet. An account signed in at the host's own screen gets the choice to sign it
+ * out there, with what that may lose.
  */
 export function Unlock({ screen, actions }: Props<"unlock">): JSX.Element {
   const pin = screen.form === "pin";
@@ -117,7 +118,7 @@ export function Unlock({ screen, actions }: Props<"unlock">): JSX.Element {
       if (why) return setProblem(UNLOCK_PROBLEMS[why]());
     }
     setTyped("");
-    actions.unlock(secret, stay);
+    actions.unlock(secret, stay, screen.atDesk);
   };
   const error = problem ?? screen.error;
   return (
@@ -147,9 +148,10 @@ export function Unlock({ screen, actions }: Props<"unlock">): JSX.Element {
         {m.unlock_stay_signed_in()}
       </label>
       {error && <ErrorLine text={error} />}
+      {screen.atDesk && <Sub>{m.unlock_leave_desk_note()}</Sub>}
       <Row>
         <Button variant="secondary" onClick={() => actions.back()}>{m.common_cancel()}</Button>
-        <Button onClick={submit}>{m.unlock_sign_in()}</Button>
+        <Button onClick={submit}>{screen.atDesk ? m.unlock_leave_desk() : m.unlock_sign_in()}</Button>
       </Row>
     </Sheet>
   );
