@@ -81,7 +81,7 @@ export class WebShell implements Ui {
 
 export const noop: Actions = {
   connect() {}, streamDesktop() {}, resume() {}, browse() {}, navigate() {},
-  pair() {}, requestAccess() {}, cancelRequest() {}, retry() {}, back() {}, play() {},
+  pair() {}, requestAccess() {}, cancelRequest() {}, retry() {}, takeOver() {}, back() {}, play() {},
   forget() {}, wake: async () => false, disconnect() {},
   openTools() {}, hostAction() {}, endGame() {}, sendLog() {},
   followLink() {}, copyLink() {},
