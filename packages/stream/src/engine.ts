@@ -85,8 +85,8 @@ const STALL_MS = 2000;
 const RTP_FIRST_MS = 5000;
 const RETRY_MOVE_MS = 5000;
 /** One path takes over from another only this much faster, as a share and in ms, at a dial
- *  and in a running stream's watch alike. A direct path this close to the host can't lose, and
- *  its comparison is not waited for. */
+ *  and in a running stream's watch alike. A direct path this close to the host is the LAN: it
+ *  can't lose, at a dial or off WebRTC, and its comparison is not waited for. */
 const RTC_FASTER = 0.2;
 const RTC_FASTER_MS = 10;
 
@@ -2191,8 +2191,11 @@ export class Engine {
         // The path the stream rides, as slow as it is under load.
         const cur = m.current === null && loaded === null ? null : Math.max(m.current ?? 0, loaded ?? 0);
         this.watchedMs = cur;
-        const better =
+        // A relay through a TCP tunnel can't answer this fast, so off WebRTC such a path is the LAN.
+        const lan = kind === "rtc" ? options.find((o) => o.to.kind === "wt" && o.ms <= RTC_FASTER_MS) : undefined;
+        const clearly =
           best && cur !== null && best.ms <= cur * (1 - RTC_FASTER) && best.ms <= cur - RTC_FASTER_MS ? best : null;
+        const better = lan ?? clearly;
         this.report({
           kind: "watch",
           carrier: kind,
@@ -2204,11 +2207,13 @@ export class Engine {
           move_to: better?.to.kind ?? null,
           probes: m.probes ?? [],
         });
-        if (better && cur !== null) {
-          const here: MoveTarget = kind === "rtc" ? { kind: "rtc" } : { kind: "wt", host: this.address ?? "" };
-          const again = this.left.get(pathKey(here));
-          const forMs = again ? Math.min(2 * again.forMs, LEFT_MAX_MS) : LEFT_MS;
-          this.left.set(pathKey(here), { ms: cur, at: now, forMs });
+        if (better) {
+          if (cur !== null) {
+            const here: MoveTarget = kind === "rtc" ? { kind: "rtc" } : { kind: "wt", host: this.address ?? "" };
+            const again = this.left.get(pathKey(here));
+            const forMs = again ? Math.min(2 * again.forMs, LEFT_MAX_MS) : LEFT_MS;
+            this.left.set(pathKey(here), { ms: cur, at: now, forMs });
+          }
           void this.move("better", better.to);
         }
       })

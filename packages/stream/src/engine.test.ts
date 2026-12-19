@@ -1316,6 +1316,37 @@ test("a watch moves a stream only to a path its pings found clearly faster", asy
   assert.deepEqual(near.moves, [], "12 ms against 20 is too close to move for");
   const blind = await run("blind", "wt", { current: null, direct: null, webrtc: 5 });
   assert.deepEqual(blind.moves, [], "a path it couldn't ping is never left on a guess");
+  const lan = await run("lan", "rtc", { current: 2, direct: { host: "192.168.1.21", ms: 2 }, webrtc: null });
+  assert.deepEqual(lan.moves, [["better", { kind: "wt", host: "192.168.1.21" }]], "a LAN's 2 ms wins back from WebRTC's 2");
+  const unpinged = await run("lan-unpinged", "rtc", { current: null, direct: { host: "192.168.1.21", ms: 3 }, webrtc: null });
+  assert.deepEqual(unpinged.moves, [["better", { kind: "wt", host: "192.168.1.21" }]], "nor waits for WebRTC's own ping");
+  const relayed = await run("relayed", "rtc", { current: 20, direct: { host: "100.64.7.7", ms: 12 }, webrtc: null });
+  assert.deepEqual(relayed.moves, [], "12 ms is no LAN, and not clearly faster than 20");
+  const onDirect = await run("on-direct", "wt", { current: 9, direct: { host: "192.168.1.22", ms: 2 }, webrtc: null });
+  assert.deepEqual(onDirect.moves, [], "on a direct path the margins still hold");
+});
+
+test("a LAN path left for being slow is not taken back before its hold-off", async () => {
+  const { engine } = streamingOver("lan-left");
+  const moves: unknown[] = [];
+  Object.assign(engine, {
+    carrierKind: "rtc",
+    address: null,
+    measurePaths: async () => ({ current: 3, direct: { host: "192.168.1.21", ms: 2 }, webrtc: null }),
+    move: (why: string, to: unknown) => (moves.push([why, to]), Promise.resolve(true)),
+  });
+  const e = engine as unknown as {
+    watchPath(now: number): void;
+    watchedAt: number;
+    movedAt: number;
+    left: Map<string, { ms: number; at: number; forMs: number }>;
+  };
+  e.watchedAt = 0;
+  e.movedAt = 0;
+  e.left.set("wt 192.168.1.21", { ms: 300, at: 19_000, forMs: 120_000 });
+  e.watchPath(20_000);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(moves, [], "it was 300 ms under load when the stream left it");
 });
 
 test("a stream moved onto WebRTC takes the bridge's RTP track, and the bridge paces it", async () => {
