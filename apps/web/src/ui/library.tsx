@@ -383,7 +383,7 @@ function EndGame({ onEnd }: { onEnd: () => void }): JSX.Element {
 
 /** The host's power actions as this device may run them, and sending this page's log. A
  *  destructive one asks twice, as the native clients' dial does. */
-function HostSheet({ host, tools, actions }: { host: string; tools: NonNullable<LibraryScreen["tools"]>; actions: Actions }): JSX.Element {
+export function HostSheet({ host, tools, actions }: { host: string; tools: NonNullable<LibraryScreen["tools"]>; actions: Actions }): JSX.Element {
   const [armed, setArmed] = useState<string | null>(null);
   return (
     <Dialog open onOpenChange={(open) => { if (!open) actions.openTools(false); }}>

@@ -232,8 +232,20 @@ export type EngineState =
   /** Over, with why in `message`. `clean`: the stream ended with nothing wrong, by its game's
    *  exit or the host's own end. `lost`: a stream's connection dropped and no move found a new
    *  one; the host's seat still runs, so a new connection a little later finds it where it was.
-   *  `occupied`: another device streams the profile's seat, which a dial with `takeOver` ends. */
-  | { kind: "error"; origin?: string; message: string; skew?: boolean; clean?: boolean; lost?: true; occupied?: true };
+   *  `occupied`: another device streams the profile's seat, which a dial with `takeOver` ends.
+   *  `noSeat`: the host's seat limit is full. `seatUnavailable`: the seat failed to start or is
+   *  unavailable. */
+  | {
+      kind: "error";
+      origin?: string;
+      message: string;
+      skew?: boolean;
+      clean?: boolean;
+      lost?: true;
+      occupied?: true;
+      noSeat?: true;
+      seatUnavailable?: true;
+    };
 
 /**
  * The options that can change between — or during — sessions, as opposed to the canvas and the
@@ -2135,7 +2147,10 @@ export class Engine {
     if (end.kind === "locked") {
       this.stopSession();
       this.pendingStream = null;
-      const atDesk = id === "apierr_account_at_desk";
+      const atDesk =
+        id === "apierr_account_at_desk" ||
+        id === "apierr_account_at_desk_locked" ||
+        id === "apierr_account_at_desk_idle";
       return this.set({
         kind: "profile-locked",
         origin,
@@ -2148,12 +2163,22 @@ export class Engine {
     // The code of a close with no name goes to the log a player sends, never to the screen.
     if (!token) console.warn("punktfunk: session closed", code, heard);
     this.stopSession();
+    const seatUnavailable =
+      token === "seat-unavailable" &&
+      id !== "close_unlock_needs_direct" &&
+      id !== "close_unlock_update_app" &&
+      id !== "close_unlock_silent" &&
+      id !== "close_lock_not_allowed" &&
+      id !== "close_lock_pin_update" &&
+      id !== "close_lock_not_saved";
     this.set({
       kind: "error",
       origin,
       message: end.message,
       ...(end.clean ? { clean: true } : {}),
       ...(token === "seat-occupied" ? { occupied: true as const } : {}),
+      ...(token === "no-seat" ? { noSeat: true as const } : {}),
+      ...(seatUnavailable ? { seatUnavailable: true as const } : {}),
     });
   }
 

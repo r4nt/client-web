@@ -1,14 +1,17 @@
 // The pages that are a question rather than a list: one sheet each, centred in the frame.
 
 import { passwordProblem, pinDigits } from "@punktfunk/stream";
+import { MoreHorizontal } from "lucide-react";
 import { type JSX, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { m } from "../paraglide/messages.js";
+import { HostSheet } from "./library.tsx";
 import { bare, ErrorLine, Row, Sheet, Sub } from "./pieces.tsx";
-import type { Actions, Screen } from "./types.ts";
+import type { Actions, ProfileCard, Screen } from "./types.ts";
 
 type Props<K extends Screen["kind"]> = { screen: Extract<Screen, { kind: K }>; actions: Actions };
 
@@ -33,6 +36,13 @@ export function Connecting({ screen, actions }: Props<"connecting">): JSX.Elemen
 /** Who plays on a box with profiles. The saved pick leads, so it is where focus starts. */
 export function Profiles({ screen, actions }: Props<"profiles">): JSX.Element {
   const cards = [...screen.cards].sort((a, b) => Number(b.id === screen.saved) - Number(a.id === screen.saved));
+  const [managingId, setManagingId] = useState<string | null>(null);
+  const [confirmLogOff, setConfirmLogOff] = useState(false);
+  const managing: ProfileCard | undefined = managingId ? cards.find((c) => c.id === managingId) : undefined;
+  const closeManage = () => {
+    setManagingId(null);
+    setConfirmLogOff(false);
+  };
   return (
     <Sheet title={m.profile_title({ host: screen.host })}>
       {screen.gone && <Sub>{m.profile_gone({ name: screen.gone })}</Sub>}
@@ -42,36 +52,110 @@ export function Profiles({ screen, actions }: Props<"profiles">): JSX.Element {
         <Sub>{m.profile_none()}</Sub>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-3">
-          {cards.map((c, i) => (
-            <button
-              key={c.id}
-              type="button"
-              autoFocus={i === 0}
-              onClick={() => actions.pickProfile(c.id)}
-              className="flex min-w-0 flex-col items-center gap-2 rounded-xl p-3 text-center outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span
-                className={`grid size-16 place-items-center rounded-full text-lg font-bold text-white ${c.accent ? "" : "bg-brand"} ${c.id === screen.saved ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""}`}
-                style={c.accent ? { background: c.accent } : undefined}
-                aria-hidden="true"
-              >
-                {c.picture ? (
-                  <img src={c.picture} alt="" className="size-16 rounded-full object-cover" />
-                ) : (
-                  c.initials
+          {cards.map((c, i) => {
+            const hasSeatActions = !!screen.canManageSeats && !!(c.canLogOff || c.canRestartHost);
+            return (
+              <div key={c.id} className="relative flex min-w-0 flex-col">
+                <button
+                  type="button"
+                  autoFocus={i === 0}
+                  disabled={!!screen.busy}
+                  onClick={() => actions.pickProfile(c.id)}
+                  className="flex min-w-0 flex-1 flex-col items-center gap-2 rounded-xl p-3 text-center outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                >
+                  <span
+                    className={`grid size-16 place-items-center rounded-full text-lg font-bold text-white ${c.accent ? "" : "bg-brand"} ${c.id === screen.saved ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""}`}
+                    style={c.accent ? { background: c.accent } : undefined}
+                    aria-hidden="true"
+                  >
+                    {c.picture ? (
+                      <img src={c.picture} alt="" className="size-16 rounded-full object-cover" />
+                    ) : (
+                      c.initials
+                    )}
+                  </span>
+                  <span className="w-full truncate font-semibold">{c.name}</span>
+                  {c.note && <span className="text-xs text-muted-foreground">{c.note}</span>}
+                </button>
+                {hasSeatActions && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    disabled={!!screen.busy}
+                    aria-label={m.seat_control_actions_a11y({ name: c.name })}
+                    title={m.seat_control_actions_a11y({ name: c.name })}
+                    className="absolute right-1 top-1 size-7 rounded-full"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmLogOff(false);
+                      setManagingId(c.id);
+                    }}
+                  >
+                    <MoreHorizontal className="size-4" />
+                  </Button>
                 )}
-              </span>
-              <span className="w-full truncate font-semibold">{c.name}</span>
-              {c.note && <span className="text-xs text-muted-foreground">{c.note}</span>}
-            </button>
-          ))}
+              </div>
+            );
+          })}
         </div>
       )}
       <Row>
         <Button variant="secondary" autoFocus={cards.length === 0} onClick={() => actions.back()}>
           {cards.length ? m.common_cancel() : m.common_close()}
         </Button>
+        {screen.hasHostActions && (
+          <Button variant="secondary" disabled={!!screen.busy} onClick={() => actions.openTools(true)}>
+            {m.browser_host_actions()}
+          </Button>
+        )}
       </Row>
+      {managing && (
+        <Dialog open onOpenChange={(open) => { if (!open) closeManage(); }}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>{confirmLogOff ? m.logoff_confirm_title({ name: managing.name }) : managing.name}</DialogTitle>
+              <DialogDescription>
+                {confirmLogOff
+                  ? m.logoff_confirm_body({ name: managing.name })
+                  : managing.note ?? m.seat_control_restart_host_note()}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-2">
+              {!confirmLogOff && managing.canRestartHost && (
+                <>
+                  <Button
+                    variant="secondary"
+                    disabled={!!screen.busy}
+                    onClick={() => {
+                      const id = managing.id;
+                      closeManage();
+                      actions.restartSeatHost(id);
+                    }}
+                  >
+                    {m.seat_control_restart_host()}
+                  </Button>
+                  <p className="text-xs text-muted-foreground">{m.seat_control_restart_host_note()}</p>
+                </>
+              )}
+              {managing.canLogOff && (
+                <Button
+                  variant={confirmLogOff ? "destructive" : "secondary"}
+                  disabled={!!screen.busy}
+                  onClick={() => {
+                    if (!confirmLogOff) return setConfirmLogOff(true);
+                    const id = managing.id;
+                    closeManage();
+                    actions.logOffProfile(id);
+                  }}
+                >
+                  {m.logoff_action()}
+                </Button>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {screen.tools && <HostSheet host={screen.host} tools={screen.tools} actions={actions} />}
     </Sheet>
   );
 }
@@ -273,18 +357,39 @@ export function LinkSheet({ screen, actions }: Props<"link">): JSX.Element {
 }
 
 export function ErrorCard({ screen, actions }: Props<"error">): JSX.Element {
+  const [confirmLogOff, setConfirmLogOff] = useState(false);
   return (
     <Sheet title={screen.head}>
       {screen.text && <Sub>{screen.text}</Sub>}
       {screen.takeOver && <Sub>{m.profile_take_over_note()}</Sub>}
+      {confirmLogOff && screen.logOffRetry && <Sub>{m.logoff_confirm_body({ name: screen.logOffRetry.name })}</Sub>}
       <Row>
         <Button autoFocus variant="secondary" onClick={() => actions.back()}>{m.common_back()}</Button>
+        {screen.hostTools && (
+          <Button variant="secondary" onClick={() => actions.openTools(true)}>{m.browser_host_actions()}</Button>
+        )}
+        {screen.manageSeats && (
+          <Button variant="secondary" onClick={() => actions.manageSeats()}>{m.seat_control_manage()}</Button>
+        )}
+        {screen.logOffRetry && (
+          <Button
+            variant={confirmLogOff ? "destructive" : "secondary"}
+            onClick={() => {
+              if (!confirmLogOff) return setConfirmLogOff(true);
+              setConfirmLogOff(false);
+              actions.logOffAndRetry();
+            }}
+          >
+            {confirmLogOff ? m.logoff_action() : m.seat_control_log_off_retry()}
+          </Button>
+        )}
         {screen.takeOver ? (
           <Button onClick={() => actions.takeOver()}>{m.profile_take_over()}</Button>
         ) : (
           screen.retry && <Button onClick={() => actions.retry()}>{m.common_retry()}</Button>
         )}
       </Row>
+      {screen.tools && <HostSheet host={screen.host ?? ""} tools={screen.tools} actions={actions} />}
     </Sheet>
   );
 }

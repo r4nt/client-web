@@ -152,6 +152,7 @@ const TOKENS: Record<number, string> = {
   0x64: "denied",
   0x68: "setup-failed",
   0x69: "access-expired",
+  0x6d: "no-seat",
   0x6e: "seat-occupied",
   0x6f: "seat-unavailable",
   0x73: "path-shrank",
@@ -1010,10 +1011,13 @@ test("a refusal because the account is signed in at the host marks the prompt", 
   Object.assign(engine, { host });
   engine.startStream({ width: 1280, height: 720, profile: "jane" });
   const said = "jdoe is signed in at the host itself. Try again once they have signed out.";
-  refuse(mod, LOCKED, said, "apierr_account_at_desk", { account: "jdoe" });
-  const s = engine.current;
-  assert.equal(s.kind, "profile-locked");
-  assert.equal(s.kind === "profile-locked" && s.atDesk, true);
+  for (const id of ["apierr_account_at_desk", "apierr_account_at_desk_locked", "apierr_account_at_desk_idle"]) {
+    engine.startStream({ width: 1280, height: 720, profile: "jane" });
+    refuse(mod, LOCKED, said, id, { account: "jdoe" });
+    const s = engine.current;
+    assert.equal(s.kind, "profile-locked", id);
+    assert.equal(s.kind === "profile-locked" && s.atDesk, true, id);
+  }
   // Any other refusal at the prompt offers nothing more.
   engine.startStream({ width: 1280, height: 720, profile: "jane", unlock: { secret: "pw", stay: false } });
   refuse(mod, LOCKED, "That isn't jdoe's password.", "apierr_credential_wrong");
@@ -1056,6 +1060,29 @@ test("a seat another device streams marks the error, and a take-over dial asks w
   engine.startStream({ width: 1280, height: 720, profile: "kid", takeOver: true });
   assert.equal(engine.current.kind, "starting");
   assert.deepEqual(asked, [0, 1], "each dial says, so a take-over never rides a later one");
+});
+
+test("no-seat and seat-unavailable mark the error for remote seat recovery", () => {
+  const { engine, mod } = engineIn("ready");
+  Object.assign(engine, { host: {} });
+  engine.startStream({ width: 1280, height: 720, profile: "kid" });
+  refuse(mod, 0x6d, "Seat limit reached.");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: "Seat limit reached.", noSeat: true });
+
+  engine.leave();
+  engine.startStream({ width: 1280, height: 720, profile: "kid" });
+  refuse(mod, 0x6f, "Seat failed to start.", "close_unlock_not_started");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: "This profile's desktop didn't start. Try again in a moment.", seatUnavailable: true });
+
+  // Relayed-browser or lock-policy refusals must NOT arm seatUnavailable (would destroy a healthy seat).
+  for (const id of ["close_unlock_needs_direct", "close_unlock_silent", "close_lock_not_allowed"]) {
+    engine.leave();
+    engine.startStream({ width: 1280, height: 720, profile: "kid" });
+    refuse(mod, 0x6f, "Not allowed.", id);
+    const cur: { kind: string } = engine.current;
+    assert.equal(cur.kind, "error", id);
+    assert.equal("seatUnavailable" in cur, false, id);
+  }
 });
 
 test("a dial without an unlock takes what the console's prompt typed", () => {

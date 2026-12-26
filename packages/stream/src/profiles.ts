@@ -36,6 +36,8 @@ export interface SeatRow {
   /** The device playing on it while occupied. */
   readonly occupant?: string | null;
   readonly steam_sign_in?: unknown;
+  /** Windows own-account take-turns profile: shares the host's console, no seat of its own. */
+  readonly take_turns?: boolean;
 }
 
 /** The pick this browser keeps for a box. It carries the name and the picture's URL, which a
@@ -144,9 +146,32 @@ export function profileNote(p: ProfileRow): string | undefined {
       return seatDetail(seat) ?? words.profile_getting_ready();
     case "unavailable":
       return seatDetail(seat) ?? words.profile_unavailable();
+    case "ready":
+      if (seat.steam_sign_in === true) return words.profile_steam_sign_in();
+      return seat.take_turns ? undefined : words.profile_running();
     default:
       return seat.steam_sign_in === true ? words.profile_steam_sign_in() : undefined;
   }
+}
+
+/** Whether `p`'s seat can be logged off or reset (running, starting, or failed to start).
+ *  Excludes Windows take-turns profiles, which have no seat of their own. */
+export function canLogOff(p: ProfileRow): boolean {
+  const seat = p.seat;
+  if (!seat || seat.take_turns) return false;
+  return (
+    seat.state === "ready" ||
+    seat.state === "occupied" ||
+    seat.state === "starting" ||
+    (seat.state === "unavailable" && seat.detail_id === "seatline_not_started")
+  );
+}
+
+/** Whether `p`'s seat has a running host process that can be restarted without closing its desktop.
+ *  Excludes Windows take-turns profiles, which have no seat of their own. */
+export function canRestartSeatHost(p: ProfileRow): boolean {
+  const seat = p.seat;
+  return !!seat && !seat.take_turns && (seat.state === "ready" || seat.state === "occupied");
 }
 
 /** Initials for a profile without a picture: the first letters of its first two words. */

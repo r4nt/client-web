@@ -38,6 +38,8 @@ export { passwordProblem, pinDigits, type UnlockForm, unlockForm, type UnlockNee
 export { hideNotice, hideOffer, type HideOutcome } from "./hide.ts";
 export { refetcher, watchLibrary, type WatchIo } from "./library-watch.ts";
 export {
+  canLogOff,
+  canRestartSeatHost,
   initials,
   pickerDecision,
   pickOf,

@@ -74,6 +74,10 @@ export interface ProfileCard {
   /** `#RRGGBB`; the brand's when absent. */
   accent?: string;
   note?: string;
+  /** The seat can be logged off or reset (running, starting, or failed). */
+  canLogOff?: boolean;
+  /** The seat's Punktfunk host can be restarted without closing its desktop. */
+  canRestartHost?: boolean;
 }
 
 /**
@@ -110,7 +114,19 @@ type ScreenBody =
   | { kind: "waiting"; origin: string; name: string; code?: string }
   /** Who plays on a box with profiles. `saved` is the pick this browser keeps, which leads;
    *  `gone` names one the box no longer lists. No cards: the box has none, or `error` says why. */
-  | { kind: "profiles"; origin: string; host: string; cards: ProfileCard[]; saved?: string; gone?: string; error?: string }
+  | {
+      kind: "profiles";
+      origin: string;
+      host: string;
+      cards: ProfileCard[];
+      saved?: string;
+      gone?: string;
+      error?: string;
+      canManageSeats?: boolean;
+      hasHostActions?: boolean;
+      busy?: boolean;
+      tools?: HostTools;
+    }
   /** A profile's seat coming up; the stream dials once it is. */
   | { kind: "seat"; origin: string; title: string; detail?: string }
   /** Profile `name` on `host` opens with its PIN or its account password (`form`), asked
@@ -184,7 +200,18 @@ type ScreenBody =
   /** `retry` marks an error worth trying again from, which most network ones are. `text` is empty
    *  after a stream that ended with nothing wrong: `head` says how. `takeOver`: another device
    *  streams the profile, and the card offers to stream here. */
-  | { kind: "error"; head: string; text: string; retry?: boolean; takeOver?: true };
+  | {
+      kind: "error";
+      head: string;
+      text: string;
+      retry?: boolean;
+      takeOver?: true;
+      manageSeats?: true;
+      logOffRetry?: { name: string };
+      hostTools?: boolean;
+      host?: string;
+      tools?: HostTools;
+    };
 
 /** The sidebar's destinations. Flows on the way to a host (pairing, trust, errors) sit under
  *  Hosts; the stream has no frame at all. */
@@ -232,6 +259,14 @@ export interface Actions {
   play(entry?: LibraryEntry, profile?: string): void;
   /** The picker's answer: play as profile `id`. */
   pickProfile(id: string): void;
+  /** Log profile `id`'s seat off from the picker, under the device's host power grant. */
+  logOffProfile(id: string): void;
+  /** Restart profile `id`'s running seat host from the picker without ending its desktop. */
+  restartSeatHost(id: string): void;
+  /** Open the profile picker from a `NO_SEAT` error so the player can log off an idle seat. */
+  manageSeats(): void;
+  /** Log off the failed seat from a `SEAT_UNAVAILABLE` error and try streaming again. */
+  logOffAndRetry(): void;
   /** The unlock prompt's answer: dial with `secret`, a PIN's digits or a password, and ask the
    *  host to keep this device signed in when `stay`. */
   /** `leaveDesk` signs the account out at the host's own screen before it streams. */

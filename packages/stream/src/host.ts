@@ -211,6 +211,27 @@ export class Host {
     return this.run("profile wake", (c) => c.wakeProfile(id, undefined));
   }
 
+  /** Log profile `id`'s seat off, disconnecting whoever plays there. Demands `GRANT_POWER`. */
+  async logOffProfile(id: string): Promise<void> {
+    const res = await this.send("POST", `/api/v1/profiles/${encodeURIComponent(id)}/log-off`);
+    if (!res.ok) {
+      throw Object.assign(new Error(await refusal(res, "the host did not log that profile off")), {
+        response: { status: res.status },
+      });
+    }
+  }
+
+  /** Ask profile `id`'s running seat host to restart itself while keeping its desktop open.
+   *  Demands `GRANT_POWER`. */
+  async restartSeatHost(id: string): Promise<void> {
+    const res = await this.send("POST", `/api/v1/profiles/${encodeURIComponent(id)}/restart-host`);
+    if (!res.ok) {
+      throw Object.assign(new Error(await refusal(res, "the host did not restart that seat host")), {
+        response: { status: res.status },
+      });
+    }
+  }
+
   /** The host actions this device sees, power among them, and whether its access allows each. */
   async actions(): Promise<ReadonlyArray<HostAction>> {
     return (await this.run("actions", (c) => c.listActions(undefined))).actions;

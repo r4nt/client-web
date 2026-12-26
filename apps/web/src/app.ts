@@ -11,6 +11,8 @@
 
 import "./words.ts";
 import {
+  canLogOff,
+  canRestartSeatHost,
   captureLog,
   Engine,
   type Host,
@@ -62,6 +64,14 @@ import { carrierParams } from "./carrier-params.ts";
 import { type Configured, readConfig, type ServerConfig } from "./config.ts";
 import { reportTo } from "./report.ts";
 import { REJOIN_EVERY_MS, type Rejoin, rejoinStep } from "./rejoin.ts";
+import {
+  errorRecovery,
+  gateRefusalTarget,
+  hasPermittedActions,
+  hasPowerGrant,
+  keepLogOffOffer,
+  toolsMatchOrigin,
+} from "./seat-recovery.ts";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { apiText } from "./words.ts";
@@ -210,6 +220,12 @@ class App {
   private gate: Gate | null = null;
   /** A Switch profile asked for a host that was not connected: it opens once the host is ready. */
   private switchOnReady: string | null = null;
+  /** A Log off & retry asked from an error screen: logs the profile off once connected, then dials. */
+  private logOffOnReady: { origin: string; play: Play } | null = null;
+  /** The host whose HostSheet is currently open, so stale tools never target another host. */
+  private toolsOrigin: string | null = null;
+  /** Origins whose `GET /actions` reported at least one permitted power action (`GRANT_POWER`). */
+  private readonly hostPowerOrigins = new Set<string>();
   /** The hosts the page's own server proxies, by the API origin the engine keys them under. */
   private readonly configured: Map<string, Configured>;
   /** Whether that server also proxies a host typed here by its IP address. */
@@ -235,6 +251,8 @@ class App {
         this.quiet = false;
         this.browseOnReady = true;
         this.settingsOpen = false;
+        this.logOffOnReady = null;
+        this.clearTools();
         void engine.connect(this.targetOf(address));
       },
       streamDesktop: (origin) => this.play(undefined, origin),
@@ -245,6 +263,13 @@ class App {
       requestAccess: () => engine.requestAccess(this.streamOptions()),
       cancelRequest: () => engine.cancelRequest(),
       retry: () => {
+        this.logOffOnReady = null;
+        this.clearTools();
+        if (this.gate?.screen.kind === "error") {
+          const gate = this.gate;
+          void this.askProfile(gate.origin, gate.host, gate.play, gate.failedProfile?.id);
+          return;
+        }
         const s = engine.current;
         // After a dropped stream, try again means that stream: the same title, not the library.
         // Otherwise a stream a card asked for is still what the retry is for.
@@ -256,6 +281,8 @@ class App {
         const s = engine.current;
         const play = this.dropped;
         this.dropped = null;
+        this.logOffOnReady = null;
+        this.clearTools();
         if (!play?.profile || !("origin" in s && s.origin)) return;
         this.takeOverFor = play.profile;
         this.resumeOnReady = play;
@@ -265,6 +292,10 @@ class App {
       back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
       play: (entry, profile) => this.play(entry, undefined, profile),
       pickProfile: (id) => this.pickProfile(id),
+      logOffProfile: (id) => void this.logOffProfile(id),
+      restartSeatHost: (id) => void this.restartSeatHost(id),
+      manageSeats: () => this.manageSeats(),
+      logOffAndRetry: () => void this.logOffAndRetry(),
       unlock: (secret, stay, leaveDesk) => this.unlock(secret, stay, leaveDesk),
       setHidden: (entry, hidden, as) => this.setHidden(entry, hidden, as),
       openHidden: (on) => void this.openHidden(on),
@@ -353,8 +384,14 @@ class App {
     if (this.web && s.kind === "ready" && this.screens.get(s.origin)?.host !== s.host) void this.readScreens(s.origin, s.host);
     // The gate waits on its host's `ready`; anything else ends the wait, and a connect that
     // ended short of it drops the Switch profile it was for.
-    if (this.gate && (s.kind !== "ready" || s.origin !== this.gate.origin)) this.gate = null;
-    if (s.kind === "idle" || s.kind === "error" || s.kind === "unreachable") this.switchOnReady = null;
+    if (this.gate && (s.kind !== "ready" || s.origin !== this.gate.origin)) {
+      this.gate = null;
+      this.clearTools();
+    }
+    if (s.kind === "idle" || s.kind === "error" || s.kind === "unreachable") {
+      this.switchOnReady = null;
+      this.logOffOnReady = null;
+    }
     if (this.watch && (s.kind !== "ready" || s.origin !== this.watch.origin)) this.pauseWatch();
     if (s.kind !== "streaming") {
       this.menuOpen = false;
@@ -400,6 +437,7 @@ class App {
     switch (s.kind) {
       case "idle":
         this.takeOverFor = null;
+        this.clearTools();
         this.windowed();
         this.browseOnReady = false;
         this.stopPolling();
@@ -461,6 +499,12 @@ class App {
         return this.show({ kind: "pair", origin: s.origin, mode: "again", ...this.pinOnly(s.origin) });
       case "ready": {
         if (this.gate) return this.show(this.gate.screen);
+        if (this.logOffOnReady?.origin === s.origin) {
+          const { play } = this.logOffOnReady;
+          this.logOffOnReady = null;
+          queueMicrotask(() => void this.finishLogOffAndRetry(s.origin, s.host, play));
+          return;
+        }
         if (this.switchOnReady === s.origin) {
           this.switchOnReady = null;
           queueMicrotask(() => void this.askProfile(s.origin, s.host, null));
@@ -533,6 +577,18 @@ class App {
       case "error": {
         this.windowed();
         if (s.clean) return this.show({ kind: "error", head: s.message, text: "", retry: true });
+        const origin = s.origin;
+        const failedId = this.dropped?.profile ?? this.lastPlay?.profile;
+        const failedName = failedId ? this.profileDisplayName(origin, failedId) : undefined;
+        const recovery = errorRecovery({
+          origin,
+          noSeat: s.noSeat,
+          seatUnavailable: s.seatUnavailable,
+          hasPower: !!origin && this.hostPowerOrigins.has(origin),
+          hasHostApi: !!this.engine.hostApi(),
+          ...(failedId && failedName ? { failedProfile: { id: failedId, name: failedName } } : {}),
+        });
+        const tools = toolsMatchOrigin(this.toolsOrigin, origin) ? this.tools : null;
         return this.show({
           kind: "error",
           head: s.skew
@@ -543,6 +599,10 @@ class App {
           text: s.skew ? `${sentence(s.message)} ${m.browser_skew_hint()}` : sentence(s.message),
           retry: !s.skew,
           ...(s.occupied && this.dropped?.profile ? { takeOver: true as const } : {}),
+          ...(recovery.manageSeats ? { manageSeats: recovery.manageSeats } : {}),
+          ...(recovery.logOffRetry ? { logOffRetry: recovery.logOffRetry } : {}),
+          ...(recovery.hostTools && origin ? { hostTools: true, host: this.nameOf(origin) } : {}),
+          ...(tools ? { tools } : {}),
         });
       }
     }
@@ -561,6 +621,8 @@ class App {
     this.tab = tab;
     this.link = null;
     this.gate = null;
+    this.logOffOnReady = null;
+    this.clearTools();
     if (FLOWS.has(s.kind) && !(this.quiet && tab === "library")) {
       this.quiet = false;
       this.engine.disconnect();
@@ -890,6 +952,9 @@ class App {
     const reconnect = this.screen.kind === "trust" && this.screen.origin === origin;
     this.reachCache.delete(origin);
     this.screens.delete(origin);
+    this.hostPowerOrigins.delete(origin);
+    if (this.logOffOnReady?.origin === origin) this.logOffOnReady = null;
+    if (this.toolsOrigin === origin) this.clearTools();
     if (this.libraryFor === origin) this.clearLibrary();
     const pin = this.pin;
     this.engine.forget(origin);
@@ -1152,17 +1217,39 @@ class App {
     return s.kind === "ready" && s.origin === this.currentShelf() ? s.host : null;
   }
 
+  /** The host whose actions the HostSheet runs against, along with its origin. */
+  private toolsTarget(): { origin: string; host: Host } | null {
+    if (this.gate) return { origin: this.gate.origin, host: this.gate.host };
+    const shelf = this.shelfHost();
+    const shelfOrigin = this.currentShelf();
+    if (shelf && shelfOrigin) return { origin: shelfOrigin, host: shelf };
+    const s = this.engine.current;
+    const api = this.engine.hostApi();
+    if (api && "origin" in s && s.origin) return { origin: s.origin, host: api };
+    return null;
+  }
+
+  private clearTools(): void {
+    this.tools = null;
+    this.toolsOrigin = null;
+  }
+
   /** Open the sheet and ask the host what this device may do to it. With no host connected
    *  there is nothing to ask, so the sheet stays shut. */
   private async openTools(on: boolean): Promise<void> {
-    const host = this.shelfHost();
-    if (on && !host) return;
+    const target = this.toolsTarget();
+    if (on && !target) return;
     this.tools = on ? { actions: [], busy: true } : null;
-    this.redrawLibrary();
-    if (!on || !host) return;
+    this.toolsOrigin = on && target ? target.origin : null;
+    this.redrawTools();
+    if (!on || !target) return;
+    const expectedOrigin = target.origin;
     try {
       // `display.next` moves a live stream to another monitor: nothing to offer from the library.
-      const actions = (await host.actions()).filter((a) => a.id !== "display.next");
+      const actions = (await target.host.actions()).filter((a) => a.id !== "display.next");
+      if (this.toolsOrigin !== expectedOrigin) return;
+      if (hasPowerGrant(actions)) this.hostPowerOrigins.add(expectedOrigin);
+      else this.hostPowerOrigins.delete(expectedOrigin);
       this.setTools({
         busy: false,
         actions: actions.map((a) => ({
@@ -1176,30 +1263,37 @@ class App {
         })),
       });
     } catch (e) {
+      if (this.toolsOrigin !== expectedOrigin) return;
       this.setTools({ busy: false, note: sentence(e instanceof Error ? e.message : String(e)) });
     }
   }
 
   private async hostAction(id: string): Promise<void> {
-    const host = this.shelfHost();
-    if (!host || !this.tools) return;
+    const target = this.toolsTarget();
+    if (!target || !this.tools || !toolsMatchOrigin(this.toolsOrigin, target.origin)) return;
+    const expectedOrigin = target.origin;
     this.setTools({ busy: true });
     try {
-      await host.invoke(id);
+      await target.host.invoke(id);
+      if (this.toolsOrigin !== expectedOrigin) return;
       this.setTools({ busy: false, note: m.browser_action_done() });
     } catch (e) {
+      if (this.toolsOrigin !== expectedOrigin) return;
       this.setTools({ busy: false, note: sentence(e instanceof Error ? e.message : String(e)) });
     }
   }
 
   private async sendLog(): Promise<void> {
-    const host = this.shelfHost();
-    if (!host || !this.tools) return;
+    const target = this.toolsTarget();
+    if (!target || !this.tools || !toolsMatchOrigin(this.toolsOrigin, target.origin)) return;
+    const expectedOrigin = target.origin;
     this.setTools({ busy: true });
     try {
-      const id = await host.uploadLog(pageLog());
+      const id = await target.host.uploadLog(pageLog());
+      if (this.toolsOrigin !== expectedOrigin) return;
       this.setTools({ busy: false, note: m.browser_log_sent({ id }) });
     } catch (e) {
+      if (this.toolsOrigin !== expectedOrigin) return;
       this.setTools({ busy: false, note: sentence(e instanceof Error ? e.message : String(e)) });
     }
   }
@@ -1207,7 +1301,18 @@ class App {
   private setTools(patch: Partial<HostTools>): void {
     if (!this.tools) return;
     this.tools = { ...this.tools, ...patch };
-    this.redrawLibrary();
+    this.redrawTools();
+  }
+
+  private redrawTools(): void {
+    if (this.gate && (this.gate.screen.kind === "profiles" || this.gate.screen.kind === "error")) {
+      const { tools: _prev, ...rest } = this.gate.screen;
+      const tools = toolsMatchOrigin(this.toolsOrigin, this.gate.origin) ? this.tools : null;
+      this.gateShow(this.gate, { ...rest, ...(tools ? { tools } : {}) } as Screen);
+      return;
+    }
+    if (this.screen.kind === "library") return this.showLibrary();
+    if (this.screen.kind === "error") this.render(this.engine.current);
   }
 
   /** End the title this device launched: the stream's own over a live picture, else the shelf's
@@ -1339,6 +1444,8 @@ class App {
    *  a click, which is the one moment the browser allows fullscreen. */
   private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string): void {
     if (!origin) return;
+    this.logOffOnReady = null;
+    this.clearTools();
     if (this.web && this.prefs.fullscreen && !document.fullscreenElement) {
       this.fullscreened = true;
       this.engine.fullscreen(true);
@@ -1392,6 +1499,7 @@ class App {
   /** `unlock` is what the prompt took, for this dial alone: `lastPlay` never holds it. */
   private dial(entry?: LibraryEntry, profile?: string, unlock?: { secret: string; stay: boolean; leaveDesk?: boolean }): void {
     this.gate = null;
+    this.clearTools();
     this.endNotice = undefined;
     this.lastPlay = { ...(entry ? { entry } : {}), ...(profile ? { profile } : {}) };
     this.engine.startStream({
@@ -1413,7 +1521,12 @@ class App {
    * the host card's Switch profile, which only saves the pick. A list that fails or is late
    * dials as before, with the saved pick.
    */
-  private async askProfile(origin: string, host: Host, play: { entry?: LibraryEntry } | null): Promise<void> {
+  private async askProfile(
+    origin: string,
+    host: Host,
+    play: { entry?: LibraryEntry } | null,
+    targetProfile?: string,
+  ): Promise<void> {
     const gate: Gate = { origin, host, play, rows: [], screen: { kind: "connecting", origin, phase: play ? "starting" : "connecting" } };
     this.gate = gate;
     this.render(this.engine.current);
@@ -1425,11 +1538,14 @@ class App {
       listed = undefined;
     }
     if (this.gate !== gate) return;
-    if (listed === undefined && play) return this.dial(play.entry, saved?.id);
+    if (listed === undefined && play) return this.dial(play.entry, targetProfile ?? saved?.id);
     gate.rows = listed ?? [];
-    const decision = play ? pickerDecision(listed ?? null, saved) : null;
+    const knownPower = this.hostPowerOrigins.has(origin);
+    gate.canManageSeats = knownPower;
+    const decision = play ? pickerDecision(listed ?? null, saved, targetProfile) : null;
     if (decision && !decision.picker) {
       hosts.setProfile(origin, decision.remember);
+      void this.probeHostPower(gate);
       return void this.settleSeat(gate, decision.send);
     }
     const picker: Extract<Screen, { kind: "profiles" }> = {
@@ -1440,18 +1556,166 @@ class App {
       ...(saved ? { saved: saved.id } : {}),
       ...(decision?.gone ? { gone: decision.gone } : {}),
       ...(listed === undefined ? { error: m.profile_load_failed() } : {}),
+      ...(knownPower ? { canManageSeats: true, hasHostActions: true } : {}),
     };
     this.gateShow(gate, picker);
-    void this.readPictures(gate, picker);
+    void this.readPictures(gate);
+    void this.probeHostPower(gate);
   }
 
   /** Reads the pictures `gate`'s picker lacks, then shows them. One that won't load stays initials. */
-  private async readPictures(gate: Gate, picker: Extract<Screen, { kind: "profiles" }>): Promise<void> {
+  private async readPictures(gate: Gate): Promise<void> {
     const missing = gate.rows.flatMap((p) => (p.avatar?.startsWith("/") && !this.pictures.has(p.avatar) ? [p.avatar] : []));
     const read = await Promise.all(missing.map((url) => gate.host.art(url).catch(() => null)));
     read.forEach((shown, i) => shown && this.pictures.set(missing[i]!, shown));
-    if (gate.screen === picker && read.some(Boolean)) {
-      this.gateShow(gate, { ...picker, cards: gate.rows.map((p) => cardOf(p, this.pictures)) });
+    if (this.gate === gate && gate.screen.kind === "profiles" && read.some(Boolean)) {
+      this.gateShow(gate, { ...gate.screen, cards: gate.rows.map((p) => cardOf(p, this.pictures)) });
+    }
+  }
+
+  /** Asks the host whether this device holds `GRANT_POWER`, enabling seat controls and the Host
+   *  actions button on the profile picker. Silent on error or older hosts. */
+  private async probeHostPower(gate: Gate): Promise<void> {
+    try {
+      const actions = await gate.host.actions();
+      const power = hasPowerGrant(actions);
+      if (power) this.hostPowerOrigins.add(gate.origin);
+      else this.hostPowerOrigins.delete(gate.origin);
+      gate.canManageSeats = power;
+      const hasActions = hasPermittedActions(actions);
+      if (this.gate === gate && gate.screen.kind === "profiles") {
+        this.gateShow(gate, { ...gate.screen, canManageSeats: power, hasHostActions: hasActions });
+      }
+    } catch {
+      // Leave picker as-is when actions can't be read.
+    }
+  }
+
+  private async refreshPicker(gate: Gate): Promise<void> {
+    try {
+      const rows = await gate.host.profiles();
+      if (this.gate !== gate || gate.screen.kind !== "profiles") return;
+      gate.rows = rows ?? [];
+      this.gateShow(gate, { ...gate.screen, busy: false, cards: gate.rows.map((p) => cardOf(p, this.pictures)) });
+      void this.readPictures(gate);
+    } catch {
+      if (this.gate === gate && gate.screen.kind === "profiles") {
+        this.gateShow(gate, { ...gate.screen, busy: false });
+      }
+    }
+  }
+
+  private async logOffProfile(id: string): Promise<void> {
+    const gate = this.gate;
+    const row = gate?.rows.find((p) => p.id === id);
+    if (!gate || !row || gate.screen.kind !== "profiles") return;
+    this.gateShow(gate, { ...gate.screen, busy: true });
+    try {
+      await gate.host.logOffProfile(id);
+      this.ui.notify(m.logoff_done({ name: row.display_name }));
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      this.ui.notify(m.logoff_failed({ name: row.display_name, reason }), "error");
+    }
+    await this.refreshPicker(gate);
+  }
+
+  private async restartSeatHost(id: string): Promise<void> {
+    const gate = this.gate;
+    const row = gate?.rows.find((p) => p.id === id);
+    if (!gate || !row || gate.screen.kind !== "profiles") return;
+    this.gateShow(gate, { ...gate.screen, busy: true });
+    try {
+      await gate.host.restartSeatHost(id);
+      this.ui.notify(m.seat_control_restart_host_done({ name: row.display_name }));
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      this.ui.notify(m.seat_control_restart_host_failed({ name: row.display_name, reason }), "error");
+    }
+    await this.refreshPicker(gate);
+  }
+
+  private manageSeats(): void {
+    const s = this.engine.current;
+    const origin = this.gate?.origin ?? ("origin" in s ? s.origin : undefined);
+    this.logOffOnReady = null;
+    this.clearTools();
+    this.gate = null;
+    if (origin) this.switchProfile(origin);
+  }
+
+  private async logOffAndRetry(): Promise<void> {
+    this.clearTools();
+    if (this.gate?.failedProfile) {
+      const gate = this.gate;
+      const failed = gate.failedProfile;
+      if (!failed) return;
+      const play = gate.play;
+      this.gateShow(gate, { kind: "connecting", origin: gate.origin, phase: "starting" });
+      try {
+        await gate.host.logOffProfile(failed.id);
+      } catch (e) {
+        if (this.gate === gate) {
+          this.gateFailed(
+            gate,
+            e instanceof Error ? e.message : String(e),
+            keepLogOffOffer(statusOf(e)) ? failed : undefined,
+          );
+        }
+        return;
+      }
+      if (this.gate !== gate) return;
+      await this.askProfile(gate.origin, gate.host, play, failed.id);
+      return;
+    }
+    const s = this.engine.current;
+    const play = this.dropped ?? this.lastPlay;
+    if (!("origin" in s && s.origin) || !play?.profile) return;
+    this.dropped = null;
+    this.logOffOnReady = { origin: s.origin, play };
+    this.reconnect(s.origin);
+  }
+
+  private async finishLogOffAndRetry(origin: string, host: Host, play: Play): Promise<void> {
+    if (!play.profile) return this.start(play.entry);
+    const displayName = await this.resolveProfileDisplayName(origin, host, play.profile);
+    try {
+      await host.logOffProfile(play.profile);
+    } catch (e) {
+      this.ui.notify(
+        m.logoff_failed({ name: displayName, reason: e instanceof Error ? e.message : String(e) }),
+        "error",
+      );
+      const now = this.engine.current;
+      if (now.kind === "ready" && now.origin === origin) this.render(now);
+      return;
+    }
+    const now = this.engine.current;
+    if (now.kind !== "ready" || now.origin !== origin) return;
+    if (this.web) {
+      void this.askProfile(origin, host, play.entry ? { entry: play.entry } : {}, play.profile);
+    } else {
+      this.dial(play.entry, play.profile);
+    }
+  }
+
+  private profileDisplayName(origin: string | undefined, id: string): string {
+    if (origin) {
+      const saved = hosts.all()[origin]?.profile;
+      if (saved?.id === id && saved.display_name) return saved.display_name;
+    }
+    const fromGate = this.gate?.rows.find((p) => p.id === id)?.display_name;
+    return fromGate ?? id;
+  }
+
+  private async resolveProfileDisplayName(origin: string, host: Host, id: string): Promise<string> {
+    const known = this.profileDisplayName(origin, id);
+    if (known !== id) return known;
+    try {
+      const rows = await host.profiles();
+      return rows?.find((p) => p.id === id)?.display_name ?? id;
+    } catch {
+      return id;
     }
   }
 
@@ -1459,6 +1723,7 @@ class App {
     const gate = this.gate;
     const row = gate?.rows.find((p) => p.id === id);
     if (!gate || !row) return;
+    this.clearTools();
     hosts.setProfile(gate.origin, pickOf(row));
     if (!gate.play) return this.cancelGate();
     void this.settleSeat(gate, id);
@@ -1468,13 +1733,15 @@ class App {
    *  that is up, after a wake and a wait for one that is stopped, never for one that can't. */
   private async settleSeat(gate: Gate, id: string | undefined): Promise<void> {
     const row = id ? gate.rows.find((p) => p.id === id) : undefined;
-    let next = row ? seatGate(row) : ({ kind: "dial" } as const);
-    if (!row || next.kind === "dial") return this.dialOrPrompt(gate, row, id);
-    const name = row.display_name;
+    let current: ListedProfile | undefined = row;
+    let next = current ? seatGate(current) : ({ kind: "dial" } as const);
+    if (!current || next.kind === "dial") return this.dialOrPrompt(gate, current, id);
+    const profileId = current.id;
+    const name = current.display_name;
     if (next.kind === "wake") {
       this.gateShow(gate, { kind: "seat", origin: gate.origin, title: wakingLine(name) });
       try {
-        await gate.host.wakeProfile(row.id);
+        await gate.host.wakeProfile(profileId);
       } catch (e) {
         if (this.gate === gate) this.gateFailed(gate, wakeFailed(name, statusOf(e), e instanceof Error ? e.message : String(e)));
         return;
@@ -1482,7 +1749,9 @@ class App {
     }
     // No timeout, as on every client: the sheet's Cancel is the way out.
     for (;;) {
-      if (next.kind === "refuse") return this.gateFailed(gate, next.line);
+      if (next.kind === "refuse") {
+        return this.gateFailed(gate, next.line, gateRefusalTarget(current, !!gate.canManageSeats));
+      }
       if (this.gate !== gate) return;
       this.gateShow(gate, {
         kind: "seat",
@@ -1499,10 +1768,11 @@ class App {
         continue;
       }
       if (this.gate !== gate) return;
-      const now = rows?.find((p) => p.id === row.id);
+      const now = rows?.find((p) => p.id === profileId);
+      current = now;
       // A profile the list dropped is the host's to refuse.
       next = now ? seatGate(now) : { kind: "dial" };
-      if (next.kind === "dial") return this.dialOrPrompt(gate, now, row.id);
+      if (next.kind === "dial") return this.dialOrPrompt(gate, now, profileId);
     }
   }
 
@@ -1566,11 +1836,27 @@ class App {
     this.render(this.engine.current);
   }
 
-  private gateFailed(gate: Gate, line: string): void {
-    this.gateShow(gate, { kind: "error", head: m.dial_stream_start_failed(), text: sentence(line) });
+  private gateFailed(
+    gate: Gate,
+    line: string,
+    failedProfile?: { readonly id: string; readonly name: string },
+  ): void {
+    gate.failedProfile = failedProfile;
+    const tools = toolsMatchOrigin(this.toolsOrigin, gate.origin) ? this.tools : null;
+    this.gateShow(gate, {
+      kind: "error",
+      head: m.dial_stream_start_failed(),
+      text: sentence(line),
+      retry: true,
+      ...(failedProfile ? { logOffRetry: { name: failedProfile.name } } : {}),
+      ...(gate.canManageSeats ? { hostTools: true, host: this.nameOf(gate.origin) } : {}),
+      ...(tools ? { tools } : {}),
+    });
   }
 
   private cancelGate(): void {
+    this.logOffOnReady = null;
+    this.clearTools();
     this.gate = null;
     this.render(this.engine.current);
   }
@@ -1617,6 +1903,10 @@ interface Gate {
   screen: Screen;
   /** The profile the unlock prompt on `screen` opens. */
   unlock?: string;
+  /** Whether the host granted `GRANT_POWER` for seat management. */
+  canManageSeats?: boolean;
+  /** A profile whose seat was refused as unavailable and can be logged off to reset. */
+  failedProfile?: { readonly id: string; readonly name: string } | undefined;
 }
 
 /** `p`, or a rejection once `ms` have passed. */
@@ -1639,6 +1929,8 @@ function cardOf(p: ListedProfile, pictures: ReadonlyMap<string, string>): Profil
     ...(picture ? { picture } : {}),
     ...(p.accent && /^#[0-9a-f]{6}$/i.test(p.accent) ? { accent: p.accent } : {}),
     ...(note ? { note } : {}),
+    ...(canLogOff(p) ? { canLogOff: true } : {}),
+    ...(canRestartSeatHost(p) ? { canRestartHost: true } : {}),
   };
 }
 

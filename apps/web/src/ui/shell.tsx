@@ -87,7 +87,7 @@ export const noop: Actions = {
   followLink() {}, copyLink() {},
   setAdding() {}, rename() {}, setScreen() {}, openSettings() {}, setSettings() {}, toggleCapture() {},
   showDiagnostics() {}, openMenu() {}, fullscreen() {}, cycleStats() {}, toggleMic() {},
-  consoleMode() {}, pickProfile() {}, switchProfile() {},
+  consoleMode() {}, pickProfile() {}, logOffProfile() {}, restartSeatHost() {}, manageSeats() {}, logOffAndRetry() {}, switchProfile() {},
   unlock() {}, setHidden: async () => ({ done: false, notice: "" }), openHidden() {},
 };
 

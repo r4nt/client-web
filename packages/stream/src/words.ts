@@ -39,6 +39,7 @@ export interface Words {
   profile_getting_ready(): string;
   profile_unavailable(): string;
   profile_steam_sign_in(): string;
+  profile_running(): string;
   profile_waking(p: { name: string }): string;
   profile_wake_failed(p: { name: string; reason: string }): string;
   browser_too_many(): string;

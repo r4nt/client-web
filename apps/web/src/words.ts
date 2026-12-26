@@ -83,6 +83,7 @@ setWords(
     profile_getting_ready: m.profile_getting_ready,
     profile_unavailable: m.profile_unavailable,
     profile_steam_sign_in: m.profile_steam_sign_in,
+    profile_running: m.profile_running,
     profile_waking: m.profile_waking,
     profile_wake_failed: m.profile_wake_failed,
     browser_too_many: m.browser_too_many,

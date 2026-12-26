@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initials, pickOf, pickerDecision, profileNote, seatGate, type ProfileRow } from "./profiles.ts";
+import { canLogOff, canRestartSeatHost, initials, pickOf, pickerDecision, profileNote, seatGate, type ProfileRow } from "./profiles.ts";
 import { useEnglish } from "./words.testing.ts";
 
 useEnglish();
@@ -89,8 +89,32 @@ test("a seat line the host names by id reads in the page's words, else as the ho
 
 test("a card says what its seat is doing", () => {
   assert.equal(profileNote(MIA), undefined);
+  assert.equal(profileNote(row("x", "X", { seat: { state: "stopped" } })), undefined);
+  assert.equal(profileNote(row("x", "X", { seat: { state: "ready" } })), "Desktop running");
   assert.equal(profileNote(row("x", "X", { seat: { state: "occupied", occupant: "Pixel" } })), "In use by Pixel");
   assert.equal(profileNote(row("x", "X", { seat: { state: "starting" } })), "Getting ready…");
   assert.equal(profileNote(row("x", "X", { seat: { state: "ready", steam_sign_in: true } })), "Sign in to Steam on the first stream");
   assert.equal(initials("mia van  der berg"), "MV");
+});
+
+test("seat controls match running, starting, and failed seats and exclude take-turns", () => {
+  const withSeat = (state: string, extra: Record<string, unknown> = {}) => row("x", "X", { seat: { state, ...extra } });
+  assert.equal(canLogOff(MIA), false);
+  assert.equal(canLogOff(withSeat("stopped")), false);
+  assert.equal(canLogOff(withSeat("unavailable")), false);
+  assert.equal(canLogOff(withSeat("unavailable", { detail_id: "seatline_not_started" })), true);
+  assert.equal(canLogOff(withSeat("starting")), true);
+  assert.equal(canLogOff(withSeat("ready")), true);
+  assert.equal(canLogOff(withSeat("occupied")), true);
+  assert.equal(canLogOff(withSeat("ready", { take_turns: true })), false);
+  assert.equal(canLogOff(withSeat("starting", { take_turns: true })), false);
+
+  assert.equal(canRestartSeatHost(MIA), false);
+  assert.equal(canRestartSeatHost(withSeat("stopped")), false);
+  assert.equal(canRestartSeatHost(withSeat("starting")), false);
+  assert.equal(canRestartSeatHost(withSeat("unavailable", { detail_id: "seatline_not_started" })), false);
+  assert.equal(canRestartSeatHost(withSeat("ready")), true);
+  assert.equal(canRestartSeatHost(withSeat("occupied")), true);
+  assert.equal(canRestartSeatHost(withSeat("ready", { take_turns: true })), false);
+  assert.equal(profileNote(withSeat("ready", { take_turns: true })), undefined);
 });
