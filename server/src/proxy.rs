@@ -1053,4 +1053,40 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn seat_control_routes_require_device_token_and_relay() {
+        for path in [
+            "/h/desk/api/v1/profiles/alice/log-off",
+            "/h/desk/api/v1/profiles/alice/restart-host",
+        ] {
+            let authed = Request::post(path)
+                .header(super::header::AUTHORIZATION, "Bearer tok")
+                .body(Body::empty())
+                .unwrap();
+            assert!(
+                super::upstream_url("192.168.1.21", 47990, &authed).is_ok(),
+                "{path} with token"
+            );
+            let anon = Request::post(path).body(Body::empty()).unwrap();
+            assert_eq!(
+                super::upstream_url("192.168.1.21", 47990, &anon)
+                    .unwrap_err()
+                    .0,
+                StatusCode::UNAUTHORIZED,
+                "{path} without token"
+            );
+        }
+        // Admin-only stop stays blocked even with a device token.
+        let stop = Request::post("/h/desk/api/v1/profiles/alice/stop")
+            .header(super::header::AUTHORIZATION, "Bearer tok")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            super::upstream_url("192.168.1.21", 47990, &stop)
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
 }
