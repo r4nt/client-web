@@ -545,7 +545,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "fec-rs"
 version = "0.1.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc#aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc"
+source = "git+https://git.unom.io/r4nt/punktfunk?rev=58f884d7b2f05702ecc8d58715338711a7426b6f#58f884d7b2f05702ecc8d58715338711a7426b6f"
 
 [[package]]
 name = "find-msvc-tools"
@@ -1152,7 +1152,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mdns-sd"
 version = "0.22.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc#aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc"
+source = "git+https://git.unom.io/r4nt/punktfunk?rev=58f884d7b2f05702ecc8d58715338711a7426b6f#58f884d7b2f05702ecc8d58715338711a7426b6f"
 dependencies = [
  "fastrand",
  "flume",
@@ -1311,13 +1311,13 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pf-l10n"
-version = "0.49.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc#aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc"
+version = "1.0.0"
+source = "git+https://git.unom.io/r4nt/punktfunk?rev=58f884d7b2f05702ecc8d58715338711a7426b6f#58f884d7b2f05702ecc8d58715338711a7426b6f"
 
 [[package]]
 name = "pf-video-codec"
-version = "0.49.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc#aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc"
+version = "1.0.0"
+source = "git+https://git.unom.io/r4nt/punktfunk?rev=58f884d7b2f05702ecc8d58715338711a7426b6f#58f884d7b2f05702ecc8d58715338711a7426b6f"
 
 [[package]]
 name = "pin-project-lite"
@@ -1418,8 +1418,8 @@ dependencies = [
 
 [[package]]
 name = "punktfunk-core"
-version = "0.49.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc#aa7ea9ce5fadf41466d90b807e0337ddcfc4f7dc"
+version = "1.0.0"
+source = "git+https://git.unom.io/r4nt/punktfunk?rev=58f884d7b2f05702ecc8d58715338711a7426b6f#58f884d7b2f05702ecc8d58715338711a7426b6f"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
