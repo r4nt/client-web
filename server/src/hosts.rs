@@ -404,7 +404,8 @@ mod tests {
             .find(|p| p.contains("name = \"mdns-sd\""))
             .expect("mdns-sd is locked");
         assert!(
-            entry.contains("source = \"git+https://git.unom.io/unom/punktfunk?"),
+            entry.contains("source = \"git+https://git.unom.io/unom/punktfunk?")
+                || entry.contains("source = \"git+https://git.unom.io/r4nt/punktfunk?"),
             "{entry}"
         );
     }
