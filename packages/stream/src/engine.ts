@@ -1988,18 +1988,19 @@ export class Engine {
   }
 
   /**
-   * The identity a PIN or a request for access pins, read before either goes out. Over
+   * The identity a PIN or a request for access pins, read before either goes out. Over direct
    * WebTransport it is the plane's own copy, through `/mgmt` on the plane `hash` names, read up to
-   * `PLANE_READS` times; over the bridge, the page server's copy, which that server bound to the
-   * plane. `null` when no copy arrived, or when the copy names another hash: only the holder of
-   * `hash` answers over it, so that is a plane rotated meanwhile. Throws when the identity doesn't
-   * sign the hash.
+   * `PLANE_READS` times; over the WebSocket bridge or WebRTC (whose DTLS fingerprint `RtcCarrier`
+   * already verified against `plane.rtc.cert_hash_sha256`), the page server's copy, which that
+   * server bound to the plane. `null` when no copy arrived, or when the copy names another hash:
+   * only the holder of `hash` answers over it, so that is a plane rotated meanwhile. Throws when
+   * the identity doesn't sign the hash.
    */
   private async prove(hash: string): Promise<pf.KnownHost | null> {
     const plane = this.plane;
     if (!plane) return null;
-    const url = `https://${this.planeHost}:${plane.port}/mgmt`;
-    let copy = this.carrierKind === "ws" ? plane : null;
+    const url = `https://${this.address ?? this.planeHost}:${plane.port}/mgmt`;
+    let copy = this.carrierKind === "ws" || this.carrierKind === "rtc" ? plane : null;
     for (let i = 0; !copy && i < PLANE_READS; i++) copy = await readPlane(url, hash);
     if (!copy) return null;
     if (copy.cert_hash_sha256?.toLowerCase() !== hash.toLowerCase()) return null;
