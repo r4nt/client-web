@@ -32,6 +32,7 @@ export {
   type StatsPanel,
 } from "./stats-panel.ts";
 export { ASPECTS, aspectOf, customSize, nearest } from "./resolutions.ts";
+export { syntheticDisplayMm } from "./display-size.ts";
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export { type Catalog, Host, type HostAction, type HostInfo, type HostStatus, type LibraryEntry, type ListedProfile, statusOf, VersionSkew } from "./host.ts";
 export { passwordProblem, pinDigits, type UnlockForm, unlockForm, type UnlockNeed, unlockNeed } from "./unlock.ts";

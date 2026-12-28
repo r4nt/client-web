@@ -57,6 +57,13 @@ enum Phase {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReconfigAsk {
+    width: u32,
+    height: u32,
+    display_mm: Option<(u16, u16)>,
+}
+
 struct Client {
     phase: Phase,
     /// Control-stream bytes JavaScript has delivered but that do not yet form a whole frame.
@@ -76,9 +83,12 @@ struct Client {
     codec: Option<Codec>,
     width: u32,
     height: u32,
-    /// The size the last `Reconfigure` asked for, until the host answers it. A resize back to the
-    /// size still on screen must go out too, or the host settles on the one in between.
-    asked: Option<(u32, u32)>,
+    /// The display size in millimetres last accepted by the host (`None`: unscaled).
+    display_mm: Option<(u16, u16)>,
+    /// The mode and display size the last `Reconfigure` asked for, until the host answers it. A
+    /// change back to what is still on screen must go out too, or the host settles on the one in
+    /// between.
+    asked: Option<ReconfigAsk>,
     /// `Welcome::host_caps`: what this host understands beyond the base wire (gamepad snapshots,
     /// text input). Input chooses its vocabulary by it.
     host_caps: u8,
@@ -153,6 +163,7 @@ impl Client {
             codec: None,
             width: 0,
             height: 0,
+            display_mm: None,
             host_caps: 0,
             host_caps2: 0,
             audio_channels: 0,
@@ -236,6 +247,7 @@ pub extern "C" fn pf_session_reset() {
         c.decoder_accel = 0;
         c.width = 0;
         c.height = 0;
+        c.display_mm = None;
         c.asked = None;
         c.host_caps = 0;
         c.host_caps2 = 0;
@@ -259,19 +271,38 @@ pub extern "C" fn pf_session_reset() {
     crate::credential::reset();
 }
 
-/// Ask the host to switch to `width` x `height` at `fps` without reconnecting (a window resize).
+/// Ask the host to switch to `width` x `height` at `fps` (and the display size set by
+/// [`pf_session_display_mm`]) without reconnecting (a window resize or monitor DPI change).
 ///
-/// No-op unless a session is live and the size differs from the one last asked for, or the
-/// current one when nothing is pending. Dimensions must be even (4:2:0); the caller rounds. The
-/// host answers with `Reconfigured`, handled in [`pf_ctl_recv`].
+/// No-op unless a session is live and the mode or display size differs from what was last asked
+/// for, or the current one when nothing is pending. Dimensions must be even (4:2:0); the caller
+/// rounds. The host answers with `Reconfigured`, handled in [`pf_ctl_recv`].
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
+    let ask = ReconfigAsk {
+        width,
+        height,
+        display_mm: DISPLAY_MM.with(std::cell::Cell::get),
+    };
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
-        if c.phase != Phase::Live || c.asked.unwrap_or((c.width, c.height)) == (width, height) {
+        let current = ReconfigAsk {
+            width: c.width,
+            height: c.height,
+            display_mm: c.display_mm,
+        };
+        if c.phase != Phase::Live || c.asked.unwrap_or(current) == ask {
             return;
         }
-        c.asked = Some((width, height));
+        let display_mm = if ask.display_mm == c.display_mm {
+            punktfunk_core::quic::DisplaySize::Kept
+        } else {
+            match ask.display_mm {
+                Some((w, h)) => punktfunk_core::quic::DisplaySize::Mm(w, h),
+                None => punktfunk_core::quic::DisplaySize::Unknown,
+            }
+        };
+        c.asked = Some(ask);
         send(&Reconfigure {
             mode: punktfunk_core::config::Mode {
                 width,
@@ -285,9 +316,7 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
             hdr: None,
             // The page shows the mode it asks for; it renders at no scale above it.
             view: None,
-            // The page can't measure its glass or its monitor and never sent a size: the host
-            // keeps none.
-            display_mm: punktfunk_core::quic::DisplaySize::Kept,
+            display_mm,
             monitor_mm: punktfunk_core::quic::DisplaySize::Kept,
         });
     });
@@ -381,6 +410,9 @@ thread_local! {
     /// What opens the profile the next `Hello` names. That `Hello` announces it, the answer to
     /// the host's `AuthChallenge` sends it, and a reset wipes it.
     static UNLOCK: RefCell<Option<ProfileUnlock>> = const { RefCell::new(None) };
+    /// Synthetic display size in millimetres for `Hello` and `Reconfigure`. Kept across redirects
+    /// and redials until the page updates or clears it.
+    static DISPLAY_MM: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The page prompts when the host closes with `profile-locked`. Without this the host tells
@@ -416,6 +448,19 @@ pub unsafe extern "C" fn pf_session_unlock(ptr: *const u8, len: u32, stay: i32) 
     i32::from(held)
 }
 
+/// Set the picture's size in millimetres for the next `Hello` or `Reconfigure` (synthesized from
+/// `devicePixelRatio` so the host scales its desktop to match). Passing `0` for either axis clears
+/// it, leaving the host unscaled.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_session_display_mm(w_mm: u32, h_mm: u32) {
+    let mm = (w_mm > 0 && h_mm > 0).then(|| {
+        (
+            u16::try_from(w_mm).unwrap_or(u16::MAX),
+            u16::try_from(h_mm).unwrap_or(u16::MAX),
+        )
+    });
+    DISPLAY_MM.with(|d| d.set(mm));
+}
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
 /// the dial, for an approval or while a profile's desktop starts.
 #[unsafe(no_mangle)]
@@ -627,6 +672,7 @@ pub unsafe extern "C" fn pf_session_hello(
             // Opus only: a browser has no AC-3 passthrough to a receiver.
             audio_bitstreams: 0,
         };
+        let display_mm = DISPLAY_MM.with(std::cell::Cell::get);
         // No media suites: WebTransport already encrypts, so the media arrives unsealed.
         send(&ClientHello {
             hello,
@@ -648,9 +694,7 @@ pub unsafe extern "C" fn pf_session_hello(
             view: None,
             // No presets here, so no host screen to wish for: the device's pick decides.
             screen_wish: None,
-            // A page knows neither the panel's size, the monitor's, nor for sure the OS under the
-            // browser.
-            display_mm: None,
+            display_mm,
             monitor_mm: None,
             platform: None,
             // A browser has no client certificate; it moves its key over the token exchange.
@@ -660,6 +704,7 @@ pub unsafe extern "C" fn pf_session_hello(
             stamp_error_us: None,
             take_over: take_over != 0,
         });
+        c.display_mm = display_mm;
         c.pending = 0;
         c.fps = fps;
         c.bitrate_kbps = bitrate_kbps;
@@ -946,11 +991,14 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
             // the new size; the next IDR carries matching parameter sets. On refusal the active
             // mode is unchanged, so there is nothing to do.
             if let Ok(r) = Reconfigured::from_body(body) {
-                c.asked = None;
+                let asked = c.asked.take();
                 if r.accepted {
                     c.width = r.mode.width;
                     c.height = r.mode.height;
                     c.asks.set_refresh(r.mode.refresh_hz);
+                    if let Some(ask) = asked {
+                        c.display_mm = ask.display_mm;
+                    }
                     if let Some(abr) = c.abr.as_mut() {
                         abr.on_mode(r.mode);
                     }

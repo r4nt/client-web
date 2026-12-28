@@ -96,7 +96,11 @@ mod tests {
         assert!(a.hear(first).is_empty(), "half a frame says nothing");
         assert_eq!(a.hear(rest), vec![Heard::Challenge([5; 32])]);
         let next = Ready {}.encode_v2();
-        let mut chunk = HandoverAck {}.encode_v2();
+        let mut chunk = HandoverAck {
+            codec: 0,
+            fixed_kbps: 0,
+        }
+        .encode_v2();
         chunk.extend_from_slice(&next);
         assert_eq!(a.hear(&chunk), vec![Heard::Moved(next)]);
     }

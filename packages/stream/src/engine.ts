@@ -513,6 +513,9 @@ export interface StreamOptions {
   /** The player said yes to taking the profile's seat over. It lasts until the stream is live:
    *  a redial of a lost stream never carries it. */
   takeOver?: boolean;
+  /** Physical (or DPR-synthesized) picture size in millimetres, width then height. Unset or
+   *  `null` leaves the host unscaled. */
+  displayMm?: [number, number] | null;
 }
 
 export class Engine {
@@ -1232,6 +1235,8 @@ export class Engine {
     }
     else if (this.rtpCodecs) this.offer(false);
     this.rtpCodecs = rtp;
+    const mm = opts.displayMm;
+    this.mod._pf_session_display_mm?.(mm ? mm[0] : 0, mm ? mm[1] : 0);
     const id = opts.launch?.id ?? "";
     const profile = opts.profile ?? "";
     withStr(this.mod, [id, this.deviceName, profile], (p, len, n, nl, pr, prl) =>
@@ -1335,10 +1340,13 @@ export class Engine {
    * rebuilds its capture pipeline to answer, and on the wlroots reference host that recreates
    * the output. Whoever calls this decides that the disruption is worth it.
    */
-  reconfigure(width: number, height: number, fps: number): void {
+  reconfigure(width: number, height: number, fps: number, displayMm?: [number, number] | null): void {
     if (this.state.kind !== "streaming") return;
     // Odd dimensions have no 4:2:0 chroma grid and the host refuses them outright.
     const even = (px: number) => Math.max(2, Math.floor(px) & ~1);
+    if (displayMm !== undefined) {
+      this.mod._pf_session_display_mm?.(displayMm ? displayMm[0] : 0, displayMm ? displayMm[1] : 0);
+    }
     this.mod._pf_session_reconfigure?.(even(width), even(height), Math.max(1, Math.round(fps)));
   }
 

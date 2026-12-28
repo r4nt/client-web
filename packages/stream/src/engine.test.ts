@@ -1877,3 +1877,37 @@ test("a watch's WebRTC probe that never opens is given up in its time, and close
   assert.equal(await timeRtcProbe(probe(async () => Promise.reject(new Error("no"))), 20), null);
   assert.equal(closed, 3, "closed every time");
 });
+
+test("startStream and reconfigure pass displayMm to wasm before hello/reconfigure", () => {
+  const { engine, mod } = engineIn("ready", undefined, "https://page.example/h/display-mm");
+  const events: string[] = [];
+  Object.assign(mod, {
+    _pf_session_display_mm: (w: number, h: number) => events.push(`mm:${w}x${h}`),
+    _pf_session_hello: (w: number, h: number) => {
+      events.push(`hello:${w}x${h}`);
+      return 1;
+    },
+    _pf_session_reconfigure: (w: number, h: number, fps: number) => events.push(`reconfig:${w}x${h}@${fps}`),
+  });
+  const e = engine as unknown as { hello(opts: import("./engine.ts").StreamOptions): void; set(s: unknown): void };
+
+  e.hello({ width: 2560, height: 1600, fps: 60, displayMm: [321, 201] });
+  assert.deepEqual(events, ["mm:321x201", "hello:2560x1600"]);
+
+  events.length = 0;
+  e.hello({ width: 1920, height: 1080, fps: 60 });
+  assert.deepEqual(events, ["mm:0x0", "hello:1920x1080"], "omitted displayMm clears previous value");
+
+  events.length = 0;
+  e.set({ kind: "streaming", origin: "https://page.example/h/display-mm", stats: {} });
+  engine.reconfigure(3840, 2160, 60, [591, 333]);
+  engine.reconfigure(1920, 1080, 60, null);
+  engine.reconfigure(1280, 720, 60);
+  assert.deepEqual(events, [
+    "mm:591x333",
+    "reconfig:3840x2160@60",
+    "mm:0x0",
+    "reconfig:1920x1080@60",
+    "reconfig:1280x720@60",
+  ]);
+});
