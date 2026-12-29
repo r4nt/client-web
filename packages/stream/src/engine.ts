@@ -2597,7 +2597,13 @@ export class Engine {
     const carrier = this.mod.__pfCarrier;
     if (!pf.hosts.all()[origin]?.clipboard || !carrier?.openTransfer || !clipboardUsable()) return null;
     if (!((this.mod._pf_session_host_caps?.() ?? 0) & HOST_CAP_CLIPBOARD)) return null;
-    return new ClipboardPipe(this.mod, carrier);
+    const active = {
+      openTransfer: () => {
+        const c = this.mod.__pfCarrier;
+        return c?.openTransfer ? c.openTransfer() : Promise.reject(new Error("no transfer carrier"));
+      },
+    } as Carrier;
+    return new ClipboardPipe(this.mod, active);
   }
 
   /** Start signing a waiting challenge or pairing request once per phase transition. */

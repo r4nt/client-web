@@ -5,6 +5,7 @@
 // and they wait until the old connection's control stream has ended, which the host ends before
 // it acks. So the session reads every frame in the order the host sent it.
 
+import type { Transfer } from "../emscripten.ts";
 import type { Feed } from "./feed.ts";
 
 /** How long the host has to answer a handover, from the new connection's control stream, and
@@ -44,6 +45,9 @@ export class Retirable implements Feed {
   uni(bytes: Uint8Array): void {
     if (!this.move) this.inner.uni(bytes);
   }
+  transfer(stream: Transfer): void {
+    if (!this.move) this.inner.transfer?.(stream);
+  }
   controlReady(): void {
     this.inner.controlReady();
   }
@@ -80,6 +84,10 @@ export class Move {
       datagram: (b) => session.datagram(b),
       control: (b) => this.control(b),
       uni: (b) => (this.phase === "asking" ? this.fail() : session.uni(b)),
+      transfer: (s) => {
+        if (this.phase === "moved" || this.phase === "adopted") session.transfer?.(s);
+        else s.writable.abort().catch(() => {});
+      },
       controlReady: () => {
         if (!this.wasm.begin()) return this.fail();
         if (this.phase === "asking") this.timer = setTimeout(() => this.fail(), ASK_MS);

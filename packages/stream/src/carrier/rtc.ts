@@ -7,7 +7,8 @@
 // bare on the lossy `dg` channel. The answer's DTLS fingerprint must be the hash the host's
 // identity attests, so a page server or tunnel that rewrites the signalling is refused.
 
-import type { Carrier } from "../emscripten.ts";
+import type { Carrier, Transfer } from "../emscripten.ts";
+import { BiMux } from "./bi.ts";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
 
@@ -254,13 +255,21 @@ export class RtcCarrier implements Carrier {
   rtpAudio = false;
   /** The codecs the answer's video accepts, `CODEC_*` bits. */
   rtpCodecs = 0;
+  private readonly bi: BiMux;
 
   constructor(
     private readonly feed: Feed,
     private readonly plan: RtcPlan,
     private readonly post: typeof fetch = (input, init) => fetch(input, init),
     private readonly Peer: typeof RTCPeerConnection = RTCPeerConnection,
-  ) {}
+  ) {
+    this.bi = new BiMux(
+      (f) => this.send(f),
+      (stream) => {
+        if (this.live) this.feed.transfer?.(stream);
+      },
+    );
+  }
 
   open(): Promise<void> {
     const tries: Twin[] = [];
@@ -507,6 +516,11 @@ export class RtcCarrier implements Carrier {
     if (this.ctl) this.send({ tag: TAG.CONTROL, bytes });
   }
 
+  openTransfer(): Promise<Transfer> {
+    if (!this.live) return Promise.reject(new Error("WebRTC not open"));
+    return Promise.resolve(this.bi.open());
+  }
+
   // Tag 3 carries the close code to the host: `QUIT_CLOSE_CODE` ends the title, 0 leaves it
   // running. The peer connection closes a moment later, so the message leaves first.
   close(code?: number): void {
@@ -536,6 +550,8 @@ export class RtcCarrier implements Carrier {
         return this.feed.control(f.bytes);
       case TAG.UNI:
         return this.feed.uni(f.bytes);
+      case TAG.BI:
+        return this.bi.receive(f.id, f.flags, f.bytes);
       case TAG.CLOSE:
         return this.end(f.code, f.reason);
       case TAG.PING: {
@@ -566,6 +582,7 @@ export class RtcCarrier implements Carrier {
 
   private stop(): void {
     clearInterval(this.ping);
+    this.bi.closeAll();
     this.cancel?.();
     this.pc = null;
     this.tries = null;
