@@ -15,7 +15,9 @@ pub(crate) fn probe(t1_ms: f64) -> Vec<u8> {
 
 /// When the probe that `body` (a `ClockEcho`'s) answers was sent, in ms on the page's clock.
 pub(crate) fn echoed(body: &[u8]) -> Option<f64> {
-    ClockEcho::from_body(body).ok().map(|e| e.t1_ns as f64 / 1e6)
+    ClockEcho::from_body(body)
+        .ok()
+        .map(|e| e.t1_ns as f64 / 1e6)
 }
 
 /// The frame type an echo comes as.
@@ -33,7 +35,12 @@ mod tests {
         let (ty, body, _) = split_frame(&frame, reg::max_body).unwrap().unwrap();
         assert_eq!(ty, ClockProbe::TYPE);
         let t1 = ClockProbe::from_body(body).unwrap().t1_ns;
-        let echo = ClockEcho { t1_ns: t1, t2_ns: 9, t3_ns: 10 }.encode_v2();
+        let echo = ClockEcho {
+            t1_ns: t1,
+            t2_ns: 9,
+            t3_ns: 10,
+        }
+        .encode_v2();
         let (ty, body, _) = split_frame(&echo, reg::max_body).unwrap().unwrap();
         assert_eq!(ty, ECHO);
         assert_eq!(echoed(body), Some(1234.5));

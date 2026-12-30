@@ -9,7 +9,7 @@
 use punktfunk_core::abr::feed::{Facts, Feed, Inputs};
 use punktfunk_core::abr::Action;
 use punktfunk_core::audio::{plan_audio_budget, AudioLayout, AudioTier};
-use punktfunk_core::client::FeedbackOut;
+use punktfunk_core::client::{FeedbackOut, LossWindow};
 use punktfunk_core::config::Mode;
 use punktfunk_core::hud::RateCut;
 use punktfunk_core::packet::USER_FLAG_REPEAT;
@@ -226,6 +226,49 @@ impl Abr {
     }
 }
 
+/// Loss-window reporter for sessions where the host decides the rate (`FEATURE_HOST_DECIDES`).
+/// Keeps the host's adaptive FEC fed with closed loss windows without running a client-side ABR
+/// controller.
+pub struct LossReporter {
+    loss: LossWindow,
+    drops_at_start: u64,
+    gap_ms: Option<u32>,
+}
+
+impl LossReporter {
+    pub fn new(ring_drops: u64) -> Self {
+        Self {
+            loss: LossWindow::new(Instant::now()),
+            drops_at_start: ring_drops,
+            gap_ms: None,
+        }
+    }
+
+    pub fn on_pipeline_gap(&mut self, gap_ms: u32) {
+        self.gap_ms = Some(gap_ms);
+    }
+
+    pub fn tick(
+        &mut self,
+        session: &mut Session,
+        ring_drops: u64,
+        asks: &mut FeedbackOut,
+        feedback: impl FnMut(&Feedback),
+    ) {
+        // Drain shard delays so the ring stays bounded even when no client ABR driver reads them.
+        let _ = session.take_shard_delays().count();
+        let tick = self.loss.tick(Inputs {
+            gap_ms: self.gap_ms.take(),
+            stats: session.stats(),
+            loss_positions: session.take_loss_positions(),
+            sock_drops: Some(ring_drops.saturating_sub(self.drops_at_start)),
+            probe_active: false,
+            ..Inputs::default()
+        });
+        let _ = apply(tick.actions, asks, |_| true, feedback);
+    }
+}
+
 /// What a tick asked for that never went out, for the driver to hear back.
 #[derive(Debug, Default, PartialEq)]
 struct Unsent {
@@ -433,5 +476,26 @@ mod tests {
         assert_eq!(rfi, asked, "no acked frames, and a wave heals");
         apply(vec![report], &mut asks, |_| true, |fb| sent.push(*fb));
         assert_eq!(sent[3], Feedback { window: 2, ..asked }, "the next window");
+    }
+
+    /// Under host-decides ABR, `LossWindow` still closes report windows and feeds `FeedbackOut`
+    /// so the host's adaptive FEC keeps running, while `PipelineGap` discards the in-flight window.
+    #[test]
+    fn loss_window_emits_feedback_and_discards_on_pipeline_gap() {
+        let mut asks = FeedbackOut::default();
+        let mut loss = LossWindow::new(Instant::now() - punktfunk_core::abr::WINDOW);
+        let mut sent = Vec::new();
+        let tick = loss.tick(Inputs {
+            gap_ms: Some(150),
+            ..Inputs::default()
+        });
+        apply(tick.actions, &mut asks, |_| true, |fb| sent.push(*fb));
+        assert!(sent.is_empty(), "a pipeline gap discards the window");
+
+        std::thread::sleep(punktfunk_core::abr::WINDOW);
+        let tick = loss.tick(Inputs::default());
+        apply(tick.actions, &mut asks, |_| true, |fb| sent.push(*fb));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].window, 1);
     }
 }

@@ -91,8 +91,6 @@ const NOT_READ: &[u64] = &[
     reg::MSG_START_STATUS,
     // Sent only under `FEATURE_LIVE_CAPS`, which the page does not offer.
     reg::MSG_SESSION_CAPS,
-    // Sent only under `FEATURE_HOST_DECIDES`, which the page does not offer.
-    reg::MSG_RATE_LINE,
     // The page has no line for a clipboard the host keeps to itself.
     reg::MSG_CLIP_STATE,
     // Sent only under `FEATURE_PAD_WRITES`, which the page does not offer.

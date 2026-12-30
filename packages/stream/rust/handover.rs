@@ -111,7 +111,10 @@ mod tests {
             code: 0x54,
             ..Default::default()
         };
-        assert_eq!(Asking::default().hear(&refused.encode_v2()), vec![Heard::Refused]);
+        assert_eq!(
+            Asking::default().hear(&refused.encode_v2()),
+            vec![Heard::Refused]
+        );
         // A length past the frame type's bound.
         let junk = [0x0f, 0x80, 0xff, 0xff, 0xff];
         assert_eq!(Asking::default().hear(&junk), vec![Heard::Refused]);

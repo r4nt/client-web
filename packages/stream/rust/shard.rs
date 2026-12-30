@@ -27,13 +27,19 @@ mod tests {
 
     #[test]
     fn every_resize_is_acked_with_its_size() {
-        let changed = ShardPayloadChanged { shard_payload: 1400 }.encode_v2();
+        let changed = ShardPayloadChanged {
+            shard_payload: 1400,
+        }
+        .encode_v2();
         let (ty, body, _) = split_frame(&changed, reg::max_body).unwrap().unwrap();
         assert_eq!(ty, CHANGED);
         let ack = ack(body).expect("an ack");
         let (ty, body, _) = split_frame(&ack, reg::max_body).unwrap().unwrap();
         assert_eq!(ty, ShardPayloadAck::TYPE);
-        assert_eq!(ShardPayloadAck::from_body(body).unwrap().shard_payload, 1400);
+        assert_eq!(
+            ShardPayloadAck::from_body(body).unwrap().shard_payload,
+            1400
+        );
         assert!(super::ack(&[0xff]).is_none(), "a body that is no resize");
     }
 }
