@@ -211,6 +211,11 @@ pub fn send_feedback(fb: &dgram::Feedback) -> bool {
     send_raw(&fb.encode())
 }
 
+/// One encoded `DGRAM_FRAME_REPORT` datagram from [`punktfunk_core::client::FrameReport`].
+pub fn send_frame_report(framed: &[u8]) -> bool {
+    send_raw(framed)
+}
+
 fn send_raw(framed: &[u8]) -> bool {
     // SAFETY: `pf_wt_send` reads `len` bytes at `ptr` and returns before this call does; the
     // slice outlives it. It writes nothing through the pointer.

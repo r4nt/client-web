@@ -126,6 +126,8 @@ export interface PunktfunkModule {
   _pf_session_unlock?(ptr: number, len: number, stay: number): number;
   /** Picture size in millimetres for the next `Hello` or `Reconfigure`; `0, 0` clears it. */
   _pf_session_display_mm?(wMm: number, hMm: number): void;
+  /** Measured `performance.now()` step in µs for `ClientHello::stamp_error_us`. */
+  _pf_session_stamp_error_us?(us: number): void;
   /** `Pending` frames since `Hello`: the host admitted this device and holds the dial. */
   _pf_session_pending?(): number;
   /** Drain the ring and hand each finished access unit to the page. Returns how many. */

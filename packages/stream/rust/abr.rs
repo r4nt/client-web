@@ -1,26 +1,144 @@
-//! Automatic bitrate on the page: core's driver, fed through `punktfunk_core::abr::feed` the
-//! way the native pump feeds it. The session calls in at four points: the Welcome builds an
-//! [`Abr`], each access unit and each control frame it reads goes in, and each pump ticks it.
+//! Automatic bitrate on the page.
 //!
-//! No clock handshake runs in a browser and the page asks for no probe burst, so loss, the
-//! session's counters and the host's acks drive it. Each tick sends the host the report windows
-//! it closes, and the link rate and shape it moves, as feedback datagrams.
+//! When the host negotiates `FEATURE_HOST_DECIDES`, the host's rule decides the rate from the
+//! page's frame reports ([`FrameReporter`]), and [`LossReporter`] keeps the host's adaptive FEC
+//! fed with closed loss windows without running a client-side bitrate driver.
+//!
+//! Against a host that does not decide the rate, [`Abr`] runs core's bitrate driver through
+//! `punktfunk_core::abr::feed` the way the native pump feeds it: the Welcome builds it, each
+//! access unit and control frame goes in, and each pump ticks it on loss, the session's counters
+//! and the host's acks (no clock handshake or probe burst runs in a browser). Each tick sends the
+//! host the report windows it closes, and the link rate and shape it moves, as feedback datagrams.
 
 use punktfunk_core::abr::feed::{Facts, Feed, Inputs};
 use punktfunk_core::abr::Action;
 use punktfunk_core::audio::{plan_audio_budget, AudioLayout, AudioTier};
-use punktfunk_core::client::FeedbackOut;
+use punktfunk_core::client::{FeedbackOut, FrameReport, LossWindow};
 use punktfunk_core::config::Mode;
 use punktfunk_core::hud::RateCut;
 use punktfunk_core::packet::USER_FLAG_REPEAT;
 use punktfunk_core::quic::v2::dgram::Feedback;
 use punktfunk_core::quic::v2::msg::V2Message;
+use punktfunk_core::quic::v2::report::{Entry, FrameTime};
 use punktfunk_core::quic::{
-    AckReason, BitrateChanged, HostLink, HostTiming, LinkFacts, Welcome, HOST_CAP2_RAMP,
+    AckReason, BitrateChanged, HostLink, HostTiming, LinkFacts, RateLine, Welcome, HOST_CAP2_RAMP,
     HOST_CAP2_REPEAT_MARK, HOST_CAP_AUDIO_RED,
 };
 use punktfunk_core::session::Session;
 use std::time::Instant;
+
+/// Minimum clock-error bound sent in `ClientHello` for host-decides frame reports (µs).
+///
+/// Covers the browser clock's step (1 ms in Firefox and Safari).
+pub const MIN_STAMP_ERROR_US: u32 = 1_000;
+
+/// `ClientHello::stamp_error_us`: the larger of the page's measured `performance.now()` step
+/// (for browsers or profiles that coarsen timers past 1 ms) and [`MIN_STAMP_ERROR_US`].
+pub fn stamp_error_us(measured_step_us: u32) -> Option<u32> {
+    Some(measured_step_us.max(MIN_STAMP_ERROR_US))
+}
+
+/// Host-reported rate state shown in the overlay when no client-side bitrate driver runs.
+#[derive(Default)]
+pub struct HostRate {
+    pub host_decides: bool,
+    pub target_kbps: u32,
+    pub rate_line: Option<RateLine>,
+}
+
+impl HostRate {
+    pub fn start(host_decides: bool, welcome_kbps: u32) -> Self {
+        Self {
+            host_decides,
+            target_kbps: welcome_kbps,
+            rate_line: None,
+        }
+    }
+
+    /// A `RateLine` is read only when `FEATURE_HOST_DECIDES` was negotiated.
+    pub fn on_rate_line(&mut self, line: RateLine) {
+        if !self.host_decides {
+            return;
+        }
+        if line.bitrate_kbps > 0 {
+            self.target_kbps = line.bitrate_kbps;
+        }
+        self.rate_line = Some(line);
+    }
+}
+
+/// Frame-report wiring when the host negotiates `FEATURE_FRAME_REPORT`.
+///
+/// Withholds `HandedToDecoder` until the session's first `PictureOut` has gone out so early units
+/// dropped by `VideoPipe::submit` (before configuration or the first key frame) do not teach the
+/// host's rule a near-zero decode time.
+#[derive(Default)]
+pub struct FrameReporter {
+    report: FrameReport,
+    first_picture_out: bool,
+}
+
+impl FrameReporter {
+    pub fn drain_arrivals(
+        &mut self,
+        session: &mut Session,
+        now: Instant,
+        mut send: impl FnMut(&[u8]),
+    ) {
+        for arrival in session.take_arrivals() {
+            if let Some(dg) = self.report.note(Entry::Frame(arrival), now) {
+                send(&dg);
+            }
+        }
+        if let Some(train) = session.take_train() {
+            if let Some(dg) = self.report.note(Entry::Train(train), now) {
+                send(&dg);
+            }
+        }
+    }
+
+    pub fn on_au(
+        &mut self,
+        frame_index: u32,
+        at_us: u64,
+        now: Instant,
+        mut send: impl FnMut(&[u8]),
+    ) {
+        if !self.first_picture_out {
+            return;
+        }
+        let handed = Entry::HandedToDecoder(FrameTime {
+            index: frame_index,
+            at_us: Some(at_us),
+        });
+        if let Some(dg) = self.report.note(handed, now) {
+            send(&dg);
+        }
+    }
+
+    pub fn on_decoded(
+        &mut self,
+        frame_index: u32,
+        at_us: u64,
+        now: Instant,
+        mut send: impl FnMut(&[u8]),
+    ) {
+        self.first_picture_out = true;
+        let out = Entry::PictureOut(FrameTime {
+            index: frame_index,
+            at_us: Some(at_us),
+        });
+        if let Some(dg) = self.report.note(out, now) {
+            send(&dg);
+        }
+    }
+
+    pub fn on_overdue(&mut self, now: Instant, mut send: impl FnMut(&[u8])) {
+        if let Some(dg) = self.report.overdue(now) {
+            send(&dg);
+        }
+    }
+}
 
 /// Host timings held between two ticks, the native plane's bound.
 const HOST_TIMINGS: usize = 512;
@@ -223,6 +341,51 @@ impl Abr {
                 .and_then(RateCut::of_reason)
                 .map_or(0, |c| c as u8);
         }
+    }
+}
+
+/// Loss-window reporter for sessions where the host decides the rate (`FEATURE_HOST_DECIDES`).
+/// Keeps the host's adaptive FEC fed with closed loss windows without running a client-side
+/// bitrate driver.
+pub struct LossReporter {
+    loss: LossWindow,
+    drops_at_start: u64,
+    gap_ms: Option<u32>,
+}
+
+impl LossReporter {
+    pub fn new(ring_drops: u64) -> Self {
+        Self::new_at(ring_drops, Instant::now())
+    }
+
+    fn new_at(ring_drops: u64, started: Instant) -> Self {
+        Self {
+            loss: LossWindow::new(started),
+            drops_at_start: ring_drops,
+            gap_ms: None,
+        }
+    }
+
+    pub fn on_pipeline_gap(&mut self, gap_ms: u32) {
+        self.gap_ms = Some(gap_ms);
+    }
+
+    pub fn tick(
+        &mut self,
+        session: &mut Session,
+        ring_drops: u64,
+        asks: &mut FeedbackOut,
+        feedback: impl FnMut(&Feedback),
+    ) {
+        let tick = self.loss.tick(Inputs {
+            gap_ms: self.gap_ms.take(),
+            stats: session.stats(),
+            loss_positions: session.take_loss_positions(),
+            sock_drops: Some(ring_drops.saturating_sub(self.drops_at_start)),
+            probe_active: false,
+            ..Inputs::default()
+        });
+        let _ = apply(tick.actions, asks, |_| true, feedback);
     }
 }
 
@@ -433,5 +596,194 @@ mod tests {
         assert_eq!(rfi, asked, "no acked frames, and a wave heals");
         apply(vec![report], &mut asks, |_| true, |fb| sent.push(*fb));
         assert_eq!(sent[3], Feedback { window: 2, ..asked }, "the next window");
+    }
+
+    struct NullTransport;
+    impl punktfunk_core::transport::Transport for NullTransport {
+        fn send(&self, _packet: &[u8]) -> std::io::Result<bool> {
+            Ok(true)
+        }
+        fn recv(&self) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    fn dummy_session() -> Session {
+        let cfg = punktfunk_core::config::Config::defaults(punktfunk_core::config::Role::Client);
+        let media = punktfunk_core::session::MediaV2 {
+            clock_origin_ns: 0,
+            keys: None,
+            clock: None,
+            clear_placement: false,
+        };
+        Session::new(cfg, media, Box::new(NullTransport)).expect("client session builds")
+    }
+
+    #[test]
+    fn stamp_error_floors_at_one_millisecond_and_keeps_coarser_clocks() {
+        assert_eq!(stamp_error_us(0), Some(1_000));
+        assert_eq!(stamp_error_us(50), Some(1_000));
+        assert_eq!(stamp_error_us(1_000), Some(1_000));
+        assert_eq!(stamp_error_us(16_667), Some(16_667));
+        assert_eq!(stamp_error_us(100_000), Some(100_000));
+    }
+
+    #[test]
+    fn host_rate_reads_rate_line_only_when_host_decides() {
+        let mut rate = HostRate::start(true, 20_000);
+        let line = RateLine {
+            bitrate_kbps: 45_000,
+            ..RateLine::default()
+        };
+        rate.on_rate_line(line);
+        assert_eq!(rate.target_kbps, 45_000);
+        assert_eq!(rate.rate_line, Some(line));
+
+        // When the host does not decide: RateLine is ignored.
+        let mut legacy = HostRate::start(false, 20_000);
+        legacy.on_rate_line(line);
+        assert_eq!(legacy.target_kbps, 20_000);
+        assert_eq!(legacy.rate_line, None);
+    }
+
+    #[test]
+    fn frame_reporter_withholds_hand_ins_until_first_picture_out() {
+        use punktfunk_core::quic::v2::dgram::{decode, Dgram};
+        use punktfunk_core::quic::v2::report;
+
+        let mut reporter = FrameReporter::default();
+        let t0 = Instant::now();
+        let mut sent = Vec::new();
+
+        // Early units before any decoded frame emit no HandedToDecoder.
+        reporter.on_au(1, 1_000, t0, |dg| sent.push(dg.to_vec()));
+        reporter.on_au(2, 17_000, t0, |dg| sent.push(dg.to_vec()));
+        reporter.on_overdue(t0 + std::time::Duration::from_secs(1), |dg| {
+            sent.push(dg.to_vec())
+        });
+        assert!(
+            sent.is_empty(),
+            "no HandedToDecoder before first PictureOut"
+        );
+
+        // The first PictureOut unlocks HandedToDecoder for later units.
+        reporter.on_decoded(2, 25_000, t0, |dg| sent.push(dg.to_vec()));
+        reporter.on_au(3, 33_000, t0, |dg| sent.push(dg.to_vec()));
+        reporter.on_overdue(t0 + std::time::Duration::from_secs(1), |dg| {
+            sent.push(dg.to_vec())
+        });
+
+        let entries: Vec<Entry> = sent
+            .iter()
+            .flat_map(|raw| match decode(raw).expect("valid datagram") {
+                Dgram::FrameReport(body) => report::decode(body).expect("valid report"),
+                other => panic!("unexpected datagram {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                Entry::PictureOut(FrameTime {
+                    index: 2,
+                    at_us: Some(25_000),
+                }),
+                Entry::HandedToDecoder(FrameTime {
+                    index: 3,
+                    at_us: Some(33_000),
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn frame_reporter_drains_opening_train_and_frame_arrival_from_session() {
+        use punktfunk_core::quic::v2::dgram::{decode, Dgram};
+        use punktfunk_core::quic::v2::report;
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        struct Pipe(Arc<Mutex<VecDeque<Vec<u8>>>>);
+        impl punktfunk_core::transport::Transport for Pipe {
+            fn send(&self, packet: &[u8]) -> std::io::Result<bool> {
+                self.0.lock().unwrap().push_back(packet.to_vec());
+                Ok(true)
+            }
+            fn recv(&self) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(self.0.lock().unwrap().pop_front())
+            }
+        }
+
+        let wire = Arc::new(Mutex::new(VecDeque::new()));
+        let media = || punktfunk_core::session::MediaV2 {
+            clock_origin_ns: 0,
+            keys: None,
+            clock: None,
+            clear_placement: false,
+        };
+        let mut host = Session::new(
+            punktfunk_core::config::Config::defaults(punktfunk_core::config::Role::Host),
+            media(),
+            Box::new(Pipe(wire.clone())),
+        )
+        .expect("host session");
+        let mut client = Session::new(
+            punktfunk_core::config::Config::defaults(punktfunk_core::config::Role::Client),
+            media(),
+            Box::new(Pipe(wire)),
+        )
+        .expect("client session");
+        client.set_note_arrivals(true);
+        client.set_measure_train(true);
+
+        host.submit_train(0).expect("opening train");
+        host.submit_frame(&[0x00, 0x00, 0x00, 0x01, 0x65, 0xAA], 16_666_000, 0)
+            .expect("first video frame");
+
+        let mut reporter = FrameReporter::default();
+        let t0 = Instant::now();
+        let mut sent = Vec::new();
+        while client.poll_frame().is_ok() {
+            reporter.drain_arrivals(&mut client, t0, |dg| sent.push(dg.to_vec()));
+        }
+        reporter.drain_arrivals(&mut client, t0, |dg| sent.push(dg.to_vec()));
+        reporter.on_overdue(t0 + std::time::Duration::from_secs(1), |dg| {
+            sent.push(dg.to_vec())
+        });
+
+        let entries: Vec<Entry> = sent
+            .iter()
+            .flat_map(|raw| match decode(raw).expect("valid datagram") {
+                Dgram::FrameReport(body) => report::decode(body).expect("valid report"),
+                other => panic!("unexpected datagram {other:?}"),
+            })
+            .collect();
+        assert!(
+            entries.iter().any(|e| matches!(e, Entry::Train(_))),
+            "expected Train entry, got {entries:?}"
+        );
+        assert!(
+            entries.iter().any(|e| matches!(e, Entry::Frame(_))),
+            "expected Frame entry, got {entries:?}"
+        );
+    }
+
+    /// Under host-decides, `LossReporter::tick` closes report windows through `FeedbackOut` so
+    /// the host's adaptive FEC keeps running, while `PipelineGap` discards the in-flight window.
+    #[test]
+    fn loss_reporter_tick_emits_feedback_and_discards_on_pipeline_gap() {
+        let mut session = dummy_session();
+        let mut asks = FeedbackOut::default();
+        let mut loss = LossReporter::new_at(10, Instant::now() - punktfunk_core::abr::WINDOW);
+        let mut sent = Vec::new();
+
+        loss.on_pipeline_gap(150);
+        loss.tick(&mut session, 10, &mut asks, |fb| sent.push(*fb));
+        assert!(sent.is_empty(), "a pipeline gap discards the window");
+
+        std::thread::sleep(punktfunk_core::abr::WINDOW);
+        loss.tick(&mut session, 15, &mut asks, |fb| sent.push(*fb));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].window, 1);
+        assert_eq!(sent[0].sock_drops, 5);
     }
 }

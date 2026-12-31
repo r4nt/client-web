@@ -147,3 +147,51 @@ export async function deviceBattery(): Promise<DeviceBattery | null> {
   const nav = globalThis.navigator as { getBattery?: () => Promise<DeviceBattery> } | undefined;
   return (await nav?.getBattery?.().catch(() => null)) ?? null;
 }
+
+/** Conservative fallback (µs) when `clockStepUs` cannot measure a step (e.g. a background tab
+ *  whose timers fire once a second past the measurement deadline). Too large is the safe side:
+ *  the host then trusts arrival gaps less instead of over-estimating the link. */
+const COARSE_CLOCK_FALLBACK_US = 100_000;
+
+/**
+ * Smallest positive step of `performance.now()` in µs, sampled once at startup.
+ *
+ * Normal browsers step at 5–100 µs (Chromium) or 1000 µs (Firefox, Safari), which the fast spin
+ * measures in a couple of milliseconds. Hardened profiles with reduced timer precision (such as
+ * Firefox with custom `privacy.reduceTimerPrecision` / `reduceTimerPrecision.microseconds` > 1 ms)
+ * step coarser; when the clock stays flat past the spin budget, this yields on a timer instead of
+ * blocking the main thread, falling back to `COARSE_CLOCK_FALLBACK_US` if no step is observed.
+ */
+export async function clockStepUs(
+  now: () => number = () => performance.now(),
+  yieldTick: () => Promise<void> = () => new Promise((r) => setTimeout(r, 0)),
+): Promise<number> {
+  let minMs = Infinity;
+  let prev = now();
+  let seen = 0;
+  const spinDeadline = prev + 4;
+  for (let i = 0; i < 100_000 && seen < 4; i++) {
+    const cur = now();
+    if (cur > prev) {
+      if (seen > 0) minMs = Math.min(minMs, cur - prev);
+      prev = cur;
+      seen++;
+    }
+    if (cur >= spinDeadline) break;
+  }
+  const asyncDeadline = prev + 250;
+  let yields = 0;
+  while (seen < 3 && yields < 100) {
+    yields++;
+    await yieldTick();
+    const cur = now();
+    if (cur > prev) {
+      const d = cur - prev;
+      if (seen > 0 && d <= 200) minMs = Math.min(minMs, d);
+      prev = cur;
+      seen++;
+    }
+    if (cur >= asyncDeadline) break;
+  }
+  return Number.isFinite(minMs) ? Math.round(minMs * 1000) : COARSE_CLOCK_FALLBACK_US;
+}
