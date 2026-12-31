@@ -146,7 +146,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
  *  group, the current one pressed. */
 function ShelfSwitcher({ shelves, current, actions }: { shelves: HostCard[]; current: string; actions: Actions }): JSX.Element {
   return (
-    <Stagger gap={0.04} role="group" aria-label={m.lib_heading_host()} className="flex flex-wrap gap-2">
+    <Stagger gap={0.04} role="group" aria-label={m.hosts_tab()} className="flex flex-wrap gap-2">
       {shelves.map((h) => {
         const on = h.origin === current;
         return (

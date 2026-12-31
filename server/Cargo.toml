@@ -41,14 +41,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wtransport = { version = "0.7", default-features = false, features = ["aws-lc-rs"] }
 # The same PinVerify and address ranking the native clients use, and the route table, address
 # classes and plane attestation check the host itself reads. The same rev as packages/stream.
-punktfunk-core = { git = "https://git.unom.io/r4nt/punktfunk", rev = "58f884d7b2f05702ecc8d58715338711a7426b6f", default-features = false, features = ["tls"] }
+punktfunk-core = { git = "https://git.unom.io/r4nt/punktfunk", rev = "ef3b40de81334b8cb9523a392226fd0b1057457f", default-features = false, features = ["tls"] }
 # The page's sentences this server answers with: their English, and the message the page words.
-pf-l10n = { git = "https://git.unom.io/r4nt/punktfunk", rev = "58f884d7b2f05702ecc8d58715338711a7426b6f", features = ["browser"] }
+pf-l10n = { git = "https://git.unom.io/r4nt/punktfunk", rev = "ef3b40de81334b8cb9523a392226fd0b1057457f", features = ["browser"] }
 
 # punktfunk's mdns-sd, at the same rev: it caps the cache, the timers and the TTLs a LAN sender
 # can fill. The monorepo's own patch does not reach a git dependency.
 [patch.crates-io]
-mdns-sd = { git = "https://git.unom.io/r4nt/punktfunk", rev = "58f884d7b2f05702ecc8d58715338711a7426b6f" }
+mdns-sd = { git = "https://git.unom.io/r4nt/punktfunk", rev = "ef3b40de81334b8cb9523a392226fd0b1057457f" }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
