@@ -15,7 +15,10 @@ import {
   MODIFIERS,
   nearest,
   padButtons,
+  PAD_CONSTANTS,
+  PAD_LAYOUTS,
   pageShortcuts,
+  parsePadConfig,
   type Press,
   type Settings,
   SHORTCUT_ACTIONS,
@@ -311,6 +314,21 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
             />
           </Row>
           <Toggle label={m.player_invert_scroll()} on={v.invertScroll} onChange={(on) => set({ invertScroll: on })} />
+          <Row
+            label="Touch input"
+            hint={
+              v.touchMode === "trackpad"
+                ? "1-finger drag moves cursor, tap clicks, 2-finger tap right-clicks, 2-finger drag scrolls, 3-finger swipe up opens keyboard."
+                : "Touches map directly to host touchscreen coordinates."
+            }
+          >
+            <Segmented
+              label="Touch input"
+              value={v.touchMode}
+              options={[["trackpad", "Trackpad"], ["direct", "Direct"]]}
+              onChange={(touchMode) => set({ touchMode })}
+            />
+          </Row>
           <Toggle
             label={m.browser_player_capture_input()}
             hint={m.browser_player_capture_input_hint()}
@@ -343,6 +361,7 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
             onValueChange={(n) => set({ deadzone: n / 100 })}
           />
         </Group>
+        <VirtualPadSettings values={v} actions={actions} />
       </Panel>
 
       <Panel value="about">
@@ -822,5 +841,52 @@ function Toggle({
         onChange={(v) => onChange(v === "on")}
       />
     </Row>
+  );
+}
+
+const PAD_PRESET_LABELS: Record<(typeof PAD_LAYOUTS)[number], string> = {
+  full: "Full",
+  sticks: "Sticks",
+  dpad: "D-pad",
+};
+
+/** On-screen virtual controller settings, matching the mobile clients' `PadConfig` schema. */
+function VirtualPadSettings({ values, actions }: { values: Settings; actions: Actions }): JSX.Element {
+  const cfg = parsePadConfig(values.virtualPad);
+  const save = (patch: Partial<typeof cfg>) => actions.savePadConfig({ ...cfg, ...patch });
+  return (
+    <Group title="Virtual controller">
+      <Row label="Preset" hint="Matches the mobile on-screen controller presets.">
+        <Segmented
+          label="Preset"
+          value={cfg.layout}
+          options={PAD_LAYOUTS.map((p) => [p, PAD_PRESET_LABELS[p]] as const)}
+          onChange={(layout) => save({ layout })}
+        />
+      </Row>
+      <Slider
+        label="Scale"
+        min={Math.round(PAD_CONSTANTS.scaleMin * 100)}
+        max={Math.round(PAD_CONSTANTS.scaleMax * 100)}
+        step={5}
+        value={Math.round(cfg.scale * 100)}
+        formatValue={(n) => m.common_percent({ value: n })}
+        onValueChange={(n) => save({ scale: n / 100 })}
+      />
+      <Slider
+        label="Opacity"
+        min={Math.round(PAD_CONSTANTS.opacityMin * 100)}
+        max={Math.round(PAD_CONSTANTS.opacityMax * 100)}
+        step={5}
+        value={Math.round(cfg.opacity * 100)}
+        formatValue={(n) => m.common_percent({ value: n })}
+        onValueChange={(n) => save({ opacity: n / 100 })}
+      />
+      <Row label="Custom layout" hint="Drag, resize, or hide individual controls for wide and upright screens.">
+        <Button size="sm" variant="secondary" onClick={() => actions.openPadEditor(true)}>
+          Edit layout…
+        </Button>
+      </Row>
+    </Group>
   );
 }

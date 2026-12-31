@@ -3,16 +3,19 @@
 
 import { packaged, tvBack } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
-import { Maximize, Menu, MousePointer2, Settings } from "lucide-react";
+import { Gamepad2, Keyboard, Maximize, Menu, MousePointer2, Settings } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { type JSX, type KeyboardEvent as ReactKeyboardEvent, useEffect, useState } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { m } from "../paraglide/messages.js";
+import { PadLayoutEditor } from "./pad-layout-editor.tsx";
 import { bare } from "./pieces.tsx";
+import { SoftKeyboard } from "./soft-keyboard.tsx";
 import { StatsOverlay } from "./stats-panel.tsx";
 import type { Actions, Screen, SessionStats } from "./types.ts";
+import { VirtualPadOverlay } from "./virtual-pad.tsx";
 
 /** How long the pointer must rest before the toolbar hides. */
 const HIDE_AFTER_MS = 2600;
@@ -67,14 +70,26 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
   ].filter(Boolean).join(" · ");
   return (
     <>
+      {/* On-screen virtual controller renders beneath the HUD toolbar and quick menu so controls
+          stay out of the way of menus while remaining interactive over the stream. */}
+      {screen.virtualPadOn && !screen.padEditorOpen && screen.virtualPadConfig && (
+        <VirtualPadOverlay config={screen.virtualPadConfig} actions={actions} />
+      )}
+      {screen.padEditorOpen && screen.virtualPadConfig && (
+        <PadLayoutEditor config={screen.virtualPadConfig} actions={actions} />
+      )}
+      {screen.softKeyboardOpen && !screen.padEditorOpen && (
+        <SoftKeyboard actions={actions} />
+      )}
       {/* Hidden means gone, not transparent: a 0-opacity toolbar still takes the pointer, and
           this one sits over a game. */}
       <div
         role="toolbar"
         aria-label={m.browser_hud_toolbar_a11y()}
         className={cn(
-          "pointer-events-auto m-3 flex max-w-[calc(100vw-1.5rem)] items-center gap-2 rounded-full border border-border bg-card/95 py-1.5 pr-2 pl-3 shadow-lg transition-[opacity,transform] duration-400 *:shrink-0",
-          idle && !screen.diagnostics && "pointer-events-none -translate-y-2 opacity-0",
+          "pointer-events-auto relative z-20 m-3 flex max-w-[calc(100vw-1.5rem)] items-center gap-2 rounded-full border border-border bg-card/95 py-1.5 pr-2 pl-3 shadow-lg transition-[opacity,transform] duration-400 *:shrink-0",
+          (idle && !screen.diagnostics && !screen.menu) && "pointer-events-none -translate-y-2 opacity-0",
+          screen.padEditorOpen && "pointer-events-none opacity-0",
         )}
       >
         {/* The quality dot doubles as the diagnostics toggle. */}
@@ -92,6 +107,26 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
         {stats.access && <Badge variant="outline">{stats.access}</Badge>}
         <span className="hidden text-muted-foreground tabular-nums sm:inline">{line}</span>
         <span className="h-4 w-px bg-border" aria-hidden="true" />
+        <Button
+          size="icon"
+          variant={screen.virtualPadOn ? "secondary" : "ghost"}
+          aria-pressed={!!screen.virtualPadOn}
+          aria-label="Virtual controller"
+          title="Virtual controller"
+          onClick={() => actions.toggleVirtualPad()}
+        >
+          <Gamepad2 className="size-4" />
+        </Button>
+        <Button
+          size="icon"
+          variant={screen.softKeyboardOpen ? "secondary" : "ghost"}
+          aria-pressed={!!screen.softKeyboardOpen}
+          aria-label="Soft keyboard"
+          title="Soft keyboard"
+          onClick={() => actions.toggleSoftKeyboard()}
+        >
+          <Keyboard className="size-4" />
+        </Button>
         <Button
           size="icon"
           variant="ghost"
@@ -118,7 +153,7 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
           <motion.div
             key="menu"
             {...DROP}
-            className="pointer-events-auto fixed top-[calc(3.5rem+var(--pf-inset))] left-1/2 w-[min(22rem,calc(100vw-2*var(--pf-inset)))] -translate-x-1/2"
+            className="pointer-events-auto fixed top-[calc(3.5rem+var(--pf-inset))] left-1/2 z-30 w-[min(22rem,calc(100vw-2*var(--pf-inset)))] -translate-x-1/2"
           >
             <QuickMenu screen={screen} actions={actions} />
           </motion.div>
@@ -244,6 +279,21 @@ function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "strea
       >
         {m.ring_mic()}
         <span className="ml-auto text-muted-foreground">{MIC_STATE[screen.stats.mic ?? "off"]()}</span>
+      </Button>
+      <Button role="menuitem" variant="ghost" className={item} onClick={() => { actions.openMenu(false); actions.toggleVirtualPad(); }}>
+        Virtual controller
+        <span className="ml-auto text-muted-foreground">{screen.virtualPadOn ? "On" : "Off"}</span>
+      </Button>
+      <Button role="menuitem" variant="ghost" className={item} onClick={() => { actions.openMenu(false); actions.openPadEditor(true); }}>
+        Edit controller layout
+      </Button>
+      <Button role="menuitem" variant="ghost" className={item} onClick={() => { actions.openMenu(false); actions.toggleTouchMode(); }}>
+        Touch input
+        <span className="ml-auto text-muted-foreground">{screen.touchMode === "direct" ? "Direct" : "Trackpad"}</span>
+      </Button>
+      <Button role="menuitem" variant="ghost" className={item} onClick={() => { actions.openMenu(false); actions.toggleSoftKeyboard(); }}>
+        Soft keyboard
+        <span className="ml-auto text-muted-foreground">{screen.softKeyboardOpen ? "On" : "Off"}</span>
       </Button>
       <Button role="menuitem" variant="ghost" className={item} onClick={() => actions.fullscreen()}>
         {m.browser_ring_fullscreen()}

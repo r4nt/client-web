@@ -13,6 +13,7 @@ import type { PasteSource } from "./clipboard.ts";
 import type { PunktfunkModule } from "./emscripten.ts";
 import { apple, webkitOnApple } from "./platform.ts";
 import { type Action, type Device, Engine, keyName, MODIFIER_VKS, type Out, type Shortcuts } from "./shortcuts.ts";
+import { TouchTrackpad, type TouchMode } from "./virtual-pad.ts";
 
 /** `InputKind`, by number. Kept beside the wire it mirrors. */
 const KIND = {
@@ -173,6 +174,13 @@ export interface InputOptions {
   /** A paste shortcut went down. A promise holds it and every key behind it back until this
    *  device's clipboard reached the host. */
   onPaste?: (source: PasteSource) => Promise<void> | null;
+  /** How touch pointers on the stream canvas are translated: raw `direct` touch (default) or
+   *  relative-mouse `trackpad` gestures matching the mobile clients. */
+  touchMode?: TouchMode;
+  /** Three-finger vertical swipe in trackpad mode: `true` = show soft keyboard, `false` = hide. */
+  onKeyboardGesture?: (show: boolean) => void;
+  /** Three-finger tap in trackpad mode: cycle stats overlay tier. */
+  onCycleStats?: () => void;
 }
 
 /** Where the clipboard for `e` comes from, when `e` is a shortcut apps paste on. The browser has
@@ -227,6 +235,8 @@ export class InputPipe {
   private sides = new Map<number, number>();
   /** Per pad: its shortcuts, the buttons physically down, and the buttons the host holds. */
   private padState = new Map<number, { engine: Engine; physical: number; host: number }>();
+  /** Relative-mouse touchscreen gesture engine (active when `opts.touchMode === "trackpad"`). */
+  private readonly trackpad: TouchTrackpad;
 
   constructor(
     private readonly mod: PunktfunkModule,
@@ -234,6 +244,18 @@ export class InputPipe {
     private opts: InputOptions,
   ) {
     this.kb = new Engine(opts.shortcuts?.bindings ?? [], "key");
+    this.trackpad = new TouchTrackpad({
+      move: (dx, dy) => this.mod._pf_input(KIND.MOUSE_MOVE, 0, dx, dy, 0),
+      button: (btn, down) => this.mod._pf_input(down ? KIND.MOUSE_BUTTON_DOWN : KIND.MOUSE_BUTTON_UP, btn, 0, 0, 0),
+      scroll: (dx, dy) => {
+        const sign = this.opts.invertScroll ? -1 : 1;
+        // `flags = 1` (`SCROLL_FLAG_PRECISE`): finger-distance continuous scroll on capable hosts.
+        if (dy) this.mod._pf_input(KIND.MOUSE_SCROLL, 0, dy * sign, 0, 1);
+        if (dx) this.mod._pf_input(KIND.MOUSE_SCROLL, 1, dx * sign, 0, 1);
+      },
+      onKeyboardGesture: (show) => this.opts.onKeyboardGesture?.(show),
+      onCycleStats: () => this.opts.onCycleStats?.(),
+    });
   }
 
   /** Is the pointer locked to the canvas right now? Asking the document rather than tracking a
@@ -249,11 +271,15 @@ export class InputPipe {
    */
   tune(next: Partial<InputOptions>): void {
     const was = this.opts.pointer;
+    const wasTouch = this.opts.touchMode;
     this.opts = { ...this.opts, ...next };
     // Only a real move away from capture releases. Tuning the deadzone, or the size a
     // reconfigure just negotiated, must not drop a lock someone took by hand.
     if (was === "capture" && this.opts.pointer !== "capture" && this.captured) {
       document.exitPointerLock();
+    }
+    if (wasTouch === "trackpad" && this.opts.touchMode !== "trackpad") {
+      this.trackpad.reset();
     }
   }
 
@@ -334,6 +360,7 @@ export class InputPipe {
   detach(): void {
     this.release();
     this.goOn();
+    this.trackpad.reset();
     for (const slot of this.touches.values()) this.mod._pf_input(KIND.TOUCH_UP, slot, 0, 0, 0);
     this.touches.clear();
     for (const f of this.off.splice(0)) f();
@@ -508,6 +535,7 @@ export class InputPipe {
     this.underMeta.clear();
     this.sides.clear();
     this.press(0);
+    this.trackpad.reset();
     for (const [pad, p] of this.padState) {
       p.engine.flush();
       p.physical = p.host = 0;
@@ -576,6 +604,25 @@ export class InputPipe {
 
   private touch(e: PointerEvent, phase: "down" | "move" | "up"): void {
     e.preventDefault();
+    if (this.opts.touchMode === "trackpad") {
+      if (phase === "down") {
+        this.canvas.focus();
+        try {
+          this.canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore uncapturable synthetic pointers.
+        }
+        this.trackpad.down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+      } else if (phase === "move") {
+        const vh = this.canvas.clientHeight || window.innerHeight || 1;
+        this.trackpad.move(e.pointerId, e.clientX, e.clientY, e.timeStamp, vh, window.devicePixelRatio || 1);
+      } else if (e.type === "pointercancel") {
+        this.trackpad.cancel(e.pointerId);
+      } else {
+        this.trackpad.up(e.pointerId, e.timeStamp);
+      }
+      return;
+    }
     let slot = this.touches.get(e.pointerId);
     if (slot === undefined) {
       if (phase !== "down") return;

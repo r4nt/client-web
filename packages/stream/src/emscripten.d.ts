@@ -208,6 +208,18 @@ export interface PunktfunkModule {
   _pf_pad_kind(ptr: number, len: number): number;
   _pf_gamepad_remove(pad: number): void;
 
+  // --- virtual controller --------------------------------------------------------------------
+  /** Compute `PadControl[]` JSON for a `PadConfig` blob on a `w` × `h` logical layer; returns byte length. */
+  _pf_vpad_layout?(cfgPtr: number, cfgLen: number, w: number, h: number): number;
+  /** Pointer to the UTF-8 JSON bytes written by the last `_pf_vpad_layout` call. */
+  _pf_vpad_layout_ptr?(): number;
+  /** Eight-way D-pad `BTN_*` bitmask for `(dx, dy)` from centre (`+y` down). */
+  _pf_vpad_dpad?(dx: number, dy: number, dead: number): number;
+  /** Stick `(x, y)` packed as `(x & 0xffff) | ((y & 0xffff) << 16)` (`i16`, `+y` up). */
+  _pf_vpad_stick?(dx: number, dy: number, radius: number, dead: number): number;
+  /** Trigger pull `0..255` for vertical position `y` down a pill of height `h`. */
+  _pf_vpad_trigger?(y: number, h: number): number;
+
   // --- the datagram ring -------------------------------------------------------------------
   _pf_rx_base(): number;
   _pf_rx_stride(): number;

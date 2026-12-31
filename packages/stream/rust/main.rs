@@ -64,4 +64,6 @@ mod shard;
 mod surround;
 #[cfg(target_family = "wasm")]
 mod transport;
+#[cfg(target_family = "wasm")]
+mod virtual_pad;
 mod vocabulary;

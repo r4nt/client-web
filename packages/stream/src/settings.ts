@@ -12,6 +12,8 @@
 // deliberately not here yet: it doubles the settings surface to serve a case — two hosts wanting
 // different bitrates from the same browser — that no one has hit.
 
+import { TOUCH_MODES, type TouchMode } from "./virtual-pad.ts";
+
 /** Stats overlay depth, in `punktfunk_core::hud::StatsVerbosity` order. */
 export const STATS_TIERS = ["off", "compact", "normal", "detailed"] as const;
 export type StatsTier = (typeof STATS_TIERS)[number];
@@ -70,6 +72,10 @@ export interface Settings {
   showAdvanced: boolean;
   /** The in-stream shortcuts blob (`Shortcuts`); empty is this client's defaults. */
   shortcuts: string;
+  /** The virtual controller layout blob (`PadConfig` JSON); empty is the default preset. */
+  virtualPad: string;
+  /** How touchscreen fingers drive the host: relative `trackpad` mouse or `direct` touch. */
+  touchMode: TouchMode;
 }
 
 export const DEFAULTS: Settings = {
@@ -95,6 +101,8 @@ export const DEFAULTS: Settings = {
   exitHint: true,
   showAdvanced: false,
   shortcuts: "",
+  virtualPad: "",
+  touchMode: "trackpad",
 };
 
 const KEY = "pf.settings";
@@ -175,5 +183,7 @@ function sane(s: Settings): Settings {
     exitHint: s.exitHint !== false,
     showAdvanced: s.showAdvanced === true,
     shortcuts: typeof s.shortcuts === "string" ? s.shortcuts : DEFAULTS.shortcuts,
+    virtualPad: typeof s.virtualPad === "string" ? s.virtualPad : DEFAULTS.virtualPad,
+    touchMode: TOUCH_MODES.includes(s.touchMode) ? s.touchMode : DEFAULTS.touchMode,
   };
 }

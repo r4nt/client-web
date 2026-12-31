@@ -33,6 +33,7 @@ import {
   pageLog,
   pageShortcuts,
   parseLink,
+  parsePadConfig,
   type Press,
   pickerDecision,
   pickOf,
@@ -47,6 +48,7 @@ import {
   SEAT_POLL_MS,
   seatGate,
   seatUse,
+  serializePadConfig,
   serverFetch,
   type Settings,
   settings,
@@ -201,6 +203,12 @@ class App {
   private settingsOpen = false;
   /** The quick menu over a live picture; closed whenever the stream is not. */
   private menuOpen = false;
+  /** On-screen virtual controller overlay state during a live stream. */
+  private virtualPadOn = false;
+  /** Interactive virtual controller layout editor state (from Settings or stream QuickMenu). */
+  private padEditorOpen = false;
+  /** On-screen mobile soft-keyboard dock state during a live stream. */
+  private softKeyboardOpen = false;
   private prefs: Settings = settings.get();
   private resizeTimer = 0;
   /** The effective DPR last sent to the host for the current stream. */
@@ -324,6 +332,39 @@ class App {
         const start = this.prefs.statsTier;
         engine.setStatsTier(on ? (start === "off" ? "normal" : start) : "off");
       },
+      toggleVirtualPad: (on) => {
+        this.virtualPadOn = on ?? !this.virtualPadOn;
+        this.render(engine.current);
+      },
+      openPadEditor: (on) => {
+        this.padEditorOpen = on;
+        this.render(engine.current);
+      },
+      savePadConfig: (cfg) => {
+        const virtualPad = serializePadConfig(cfg);
+        this.prefs = settings.set({ virtualPad });
+        this.render(engine.current);
+      },
+      toggleSoftKeyboard: (on) => {
+        this.softKeyboardOpen = on ?? !this.softKeyboardOpen;
+        this.render(engine.current);
+      },
+      toggleTouchMode: () => {
+        const touchMode = this.prefs.touchMode === "trackpad" ? "direct" : "trackpad";
+        this.prefs = settings.set({ touchMode });
+        this.applyPrefs({ touchMode });
+        this.render(engine.current);
+      },
+      sendText: (text) => engine.sendText(text),
+      sendKeyTap: (vk, shift) => engine.sendKeyTap(vk, shift),
+      sendKeyEdge: (vk, down) => engine.sendKeyEdge(vk, down),
+      vpadLayout: (cfg, w, h) => engine.virtualPadLayout(cfg, w, h),
+      vpadDpad: (dx, dy, dead) => engine.virtualPadDpad(dx, dy, dead),
+      vpadStick: (dx, dy, radius, dead) => engine.virtualPadStick(dx, dy, radius, dead),
+      vpadTrigger: (y, h) => engine.virtualPadTrigger(y, h),
+      vpadAttach: () => engine.virtualPadAttach(),
+      vpadUpdate: (state) => engine.virtualPadUpdate(state),
+      vpadDetach: () => engine.virtualPadDetach(),
     });
     // The server turned its list away: say so, and ask again on a later redraw of the hosts.
     if (server.wait) {
@@ -336,6 +377,11 @@ class App {
     engine.onMenu(() => {
       this.menuOpen = !this.menuOpen;
       if (this.menuOpen) void this.findStreamGame();
+      this.render(engine.current);
+    });
+    engine.onKeyboardGesture((show) => {
+      if (this.softKeyboardOpen === show) return;
+      this.softKeyboardOpen = show;
       this.render(engine.current);
     });
     engine.onState((s) => this.render(s));
@@ -364,6 +410,9 @@ class App {
     if (s.kind !== "streaming") {
       this.menuOpen = false;
       this.streamGame = null;
+      this.virtualPadOn = false;
+      this.softKeyboardOpen = false;
+      if (!this.settingsOpen) this.padEditorOpen = false;
     }
     // The exit hint: armed on the edge into a stream, dropped by its timer or the stream's end.
     const streaming = s.kind === "streaming";
@@ -398,7 +447,13 @@ class App {
       return this.show({ kind: "connecting", origin: s.origin, phase: "reconnecting" });
     }
     if (this.settingsOpen) {
-      return this.show({ kind: "settings", values: this.prefs, streaming: s.kind === "streaming" });
+      return this.show({
+        kind: "settings",
+        values: this.prefs,
+        streaming: s.kind === "streaming",
+        padEditorOpen: this.padEditorOpen,
+        virtualPadConfig: parsePadConfig(this.prefs.virtualPad),
+      });
     }
     // The library reaching its shelf's host is the library loading, not a sheet in its way.
     if (this.quiet && (s.kind === "reaching" || s.kind === "connecting")) return this.showLibrary();
@@ -531,6 +586,11 @@ class App {
           menu: this.menuOpen,
           corner: this.prefs.hudPlacement,
           scale: this.prefs.statsScalePct / 100,
+          virtualPadOn: this.virtualPadOn,
+          virtualPadConfig: parsePadConfig(this.prefs.virtualPad),
+          padEditorOpen: this.padEditorOpen,
+          softKeyboardOpen: this.softKeyboardOpen,
+          touchMode: this.prefs.touchMode,
           ...(this.hintSince ? { exitHint: exitHintText(live) } : {}),
           ...(menuHint ? { menuHint } : {}),
           ...(this.streamGame ? { endGame: this.streamGame.title } : {}),
@@ -1320,6 +1380,7 @@ class App {
       invertScroll: this.prefs.invertScroll,
       rawMouse: this.prefs.rawMouse,
       shortcuts: this.prefs.shortcuts,
+      touchMode: this.prefs.touchMode,
     };
     this.engine.configure(changed ? Object.fromEntries(Object.entries(all).filter(([k]) => k in changed)) : all);
   }

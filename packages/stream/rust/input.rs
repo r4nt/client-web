@@ -44,7 +44,10 @@ fn send(ev: InputEvent) {
     if !session::is_live() {
         return;
     }
-    let edge = matches!(ev.kind, InputKind::KeyDown | InputKind::KeyUp);
+    let edge = matches!(
+        ev.kind,
+        InputKind::KeyDown | InputKind::KeyUp | InputKind::TextInput
+    );
     if edge && session::host_caps2() & HOST_CAP2_INPUT_EDGES != 0 {
         session::send_frame(&encode_input_event(&ev));
     } else {

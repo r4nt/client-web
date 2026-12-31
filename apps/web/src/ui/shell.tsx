@@ -25,6 +25,7 @@ import { Frame } from "./frame.tsx";
 import { Home } from "./home.tsx";
 import { Hud } from "./hud.tsx";
 import { Library } from "./library.tsx";
+import { PadLayoutEditor } from "./pad-layout-editor.tsx";
 import { SettingsDialog, SettingsPage } from "./settings.tsx";
 import { installRemote } from "./remote.ts";
 import { Accept, Connecting, ErrorCard, LinkSheet, Pair, Profiles, SeatWait, TakeOver, Trust, Unlock, Waiting } from "./sheets.tsx";
@@ -89,6 +90,11 @@ export const noop: Actions = {
   showDiagnostics() {}, openMenu() {}, fullscreen() {}, cycleStats() {}, toggleMic() {},
   consoleMode() {}, pickProfile() {}, takeOver() {}, switchProfile() {},
   unlock() {}, setHidden: async () => ({ done: false, notice: "" }), openHidden() {},
+  toggleVirtualPad() {}, openPadEditor() {}, savePadConfig() {},
+  toggleSoftKeyboard() {}, toggleTouchMode() {},
+  sendText() {}, sendKeyTap() {}, sendKeyEdge() {},
+  vpadLayout: () => [], vpadDpad: () => 0, vpadStick: () => [0, 0], vpadTrigger: () => 0,
+  vpadAttach: () => false, vpadUpdate() {}, vpadDetach() {},
 };
 
 // --- the root ---------------------------------------------------------------------------
@@ -118,7 +124,13 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
       <MotionConfig reducedMotion="user">
         <div className="pointer-events-none fixed inset-0 z-2 grid items-start justify-items-center overflow-hidden" data-screen={kind}>
           <Announce screen={screen} />
-          {kind === "streaming" ? <Hud screen={screen} actions={actions} /> : <SettingsDialog screen={screen} actions={actions} />}
+          {kind === "streaming" ? (
+            <Hud screen={screen} actions={actions} />
+          ) : screen.padEditorOpen && screen.virtualPadConfig ? (
+            <PadLayoutEditor config={screen.virtualPadConfig} actions={actions} />
+          ) : (
+            <SettingsDialog screen={screen} actions={actions} />
+          )}
         </div>
       </MotionConfig>
     );
@@ -137,6 +149,9 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
             <Page screen={screen} actions={actions} />
           </Stagger>
         </Frame>
+        {kind === "settings" && screen.padEditorOpen && screen.virtualPadConfig && (
+          <PadLayoutEditor config={screen.virtualPadConfig} actions={actions} />
+        )}
       </div>
     </MotionConfig>
   );

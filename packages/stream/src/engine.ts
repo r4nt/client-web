@@ -41,6 +41,18 @@ import { passFor, serverFetch, TooMany } from "./pass.ts";
 import { hostSaid, hostWord, words } from "./words.ts";
 import { ended, NEVER_OPENED, sessionEnd } from "./session-close.ts";
 import { Redial } from "./session-end.ts";
+import {
+  charToVk,
+  computePadLayout,
+  evalPadDpad,
+  evalPadStick,
+  evalPadTrigger,
+  type PadConfig,
+  type PadControl,
+  type TouchMode,
+  type VirtualPadState,
+  ZERO_PAD_STATE,
+} from "./virtual-pad.ts";
 
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export type { MicState } from "./mic.ts";
@@ -267,6 +279,8 @@ export interface TunableOptions {
   /** The `shortcuts` blob; empty is this client's defaults. A stream keeps the bindings it
    *  started with. */
   shortcuts: string;
+  /** How touch pointers on the stream canvas drive the host (`trackpad` or `direct`). */
+  touchMode: TouchMode;
 }
 
 /** What a shortcut can do on this page, in the quick menu's order: the editor offers these, and
@@ -293,6 +307,7 @@ const TUNABLE_DEFAULTS: TunableOptions = {
   invertScroll: false,
   rawMouse: false,
   shortcuts: "",
+  touchMode: "trackpad",
 };
 
 /** `CODEC_*` bits, as `Hello::preferred_codec` names one. */
@@ -522,6 +537,10 @@ export class Engine {
   private state: EngineState = { kind: "idle" };
   private readonly listeners = new Set<(s: EngineState) => void>();
   private readonly menuListeners = new Set<() => void>();
+  private readonly keyboardGestureListeners = new Set<(show: boolean) => void>();
+  /** Allocated wire pad slot for the on-screen virtual controller, or `null` while detached. */
+  private vpadSlot: number | null = null;
+  private vpadState: VirtualPadState = { ...ZERO_PAD_STATE };
   private origin: string | null = null;
   /** What `connect` was last given, so the engine's own reconnects reach the host the same way. */
   private target: string | HostTarget | null = null;
@@ -765,6 +784,13 @@ export class Engine {
   onMenu(listener: () => void): () => void {
     this.menuListeners.add(listener);
     return () => this.menuListeners.delete(listener);
+  }
+
+  /** Called when a 3-finger vertical swipe in trackpad mode requests showing/hiding the soft
+   *  keyboard. Returns the unsubscribe. */
+  onKeyboardGesture(listener: (show: boolean) => void): () => void {
+    this.keyboardGestureListeners.add(listener);
+    return () => this.keyboardGestureListeners.delete(listener);
   }
 
   private set(state: EngineState): void {
@@ -1275,6 +1301,7 @@ export class Engine {
       deadzone: this.tunable.deadzone,
       invertScroll: this.tunable.invertScroll,
       rawMouse: this.tunable.rawMouse,
+      touchMode: this.tunable.touchMode,
     });
     // A tier picked in settings mid-stream replaces whatever the chord left.
     if (this.tunable.statsTier !== was.statsTier) this.tier = this.tunable.statsTier;
@@ -1400,6 +1427,114 @@ export class Engine {
     this.mic ??= new MicPipe(this.mod);
     if (this.mic.state === "on" || this.mic.state === "starting") this.mic.stop();
     else void this.mic.start();
+  }
+
+  // --- virtual controller & soft keyboard -------------------------------------------------
+
+  /** Compute virtual pad controls from Rust (`pf_client_core::virtual_pad`) for a logical layer
+   *  `width` × `height` (container dimensions divided by `cfg.scale`). */
+  virtualPadLayout(cfg: PadConfig, width: number, height: number): PadControl[] {
+    return computePadLayout(this.mod, cfg, width, height);
+  }
+
+  /** Evaluate 8-way D-pad button bits in Rust for a touch offset `(dx, dy)` (`+y` down). */
+  virtualPadDpad(dx: number, dy: number, dead: number): number {
+    return evalPadDpad(this.mod, dx, dy, dead);
+  }
+
+  /** Evaluate analogue stick wire pair `(x, y)` (`-32767..32767`, `+y` up) in Rust. */
+  virtualPadStick(dx: number, dy: number, radius: number, dead: number): [number, number] {
+    return evalPadStick(this.mod, dx, dy, radius, dead);
+  }
+
+  /** Evaluate trigger pull (`0..255`) in Rust. */
+  virtualPadTrigger(y: number, h: number): number {
+    return evalPadTrigger(this.mod, y, h);
+  }
+
+  /** Pick the lowest free wire pad slot `0..15` not occupied by a physical standard gamepad. */
+  private pickVpadSlot(): number | null {
+    const taken = new Set<number>();
+    if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
+      for (const g of navigator.getGamepads()) {
+        if (g && g.mapping === "standard") taken.add(g.index);
+      }
+    }
+    for (let i = 0; i < 16; i++) {
+      if (!taken.has(i)) return i;
+    }
+    return null;
+  }
+
+  /** Attach the on-screen virtual Xbox 360 pad on the lowest free wire slot (slot 0 when no
+   *  physical pad is connected). Idempotent while attached. */
+  virtualPadAttach(): boolean {
+    if (this.vpadSlot !== null) return true;
+    const slot = this.pickVpadSlot();
+    if (slot === null) return false;
+    this.vpadSlot = slot;
+    this.vpadState = { ...ZERO_PAD_STATE };
+    this.mod._pf_gamepad_arrival(slot, padByte(this.mod, "xbox360"));
+    // Wake the host's virtual pad lazily created on first event.
+    this.mod._pf_gamepad(slot, 0, 0, 0, 0, 0, 0, 0);
+    return true;
+  }
+
+  /** Send the latest virtual controller state to the host. Attaches automatically if live. */
+  virtualPadUpdate(state: VirtualPadState): void {
+    this.vpadState = { ...state };
+    if (this.vpadSlot === null) {
+      if (this.state.kind !== "streaming" || !this.virtualPadAttach()) return;
+    }
+    const s = this.vpadState;
+    this.mod._pf_gamepad(this.vpadSlot!, s.buttons, s.lsX, s.lsY, s.rsX, s.rsY, s.lt, s.rt);
+  }
+
+  /** Flush all held virtual pad inputs and remove the virtual pad from the host. Idempotent. */
+  virtualPadDetach(): void {
+    if (this.vpadSlot === null) return;
+    const slot = this.vpadSlot;
+    this.vpadSlot = null;
+    this.vpadState = { ...ZERO_PAD_STATE };
+    this.mod._pf_gamepad(slot, 0, 0, 0, 0, 0, 0, 0);
+    this.mod._pf_gamepad_remove(slot);
+  }
+
+  /** Send a single key press/release edge (`vk` is a Windows virtual-key code). */
+  sendKeyEdge(vk: number, down: boolean): void {
+    this.mod._pf_input(down ? 0 : 1, vk, 0, 0, 0);
+  }
+
+  /** Tap a virtual key (optionally holding Shift), e.g. from the mobile soft-keyboard bar. */
+  sendKeyTap(vk: number, shift = false): void {
+    if (shift) this.mod._pf_input(0, 0xa0, 0, 0, 0);
+    this.mod._pf_input(0, vk, 0, 0, 0);
+    this.mod._pf_input(1, vk, 0, 0, 0);
+    if (shift) this.mod._pf_input(1, 0xa0, 0, 0, 0);
+  }
+
+  /** Send committed Unicode text (soft keyboard / IME). Uses `InputKind::TextInput` when the
+   *  host advertises `HOST_CAP_TEXT_INPUT` (`0x04`), falling back to US VK synthesis otherwise. */
+  sendText(text: string): void {
+    const caps = this.mod._pf_session_host_caps?.() ?? 0;
+    const supportsText = (caps & 0x04) !== 0;
+    for (const ch of text) {
+      if (ch === "\n") {
+        this.sendKeyTap(0x0d);
+        continue;
+      }
+      if (ch === "\t") {
+        this.sendKeyTap(0x09);
+        continue;
+      }
+      if (supportsText) {
+        const cp = ch.codePointAt(0);
+        if (cp !== undefined) this.mod._pf_input(15, cp, 0, 0, 0);
+      } else {
+        const mapped = charToVk(ch);
+        if (mapped) this.sendKeyTap(mapped.vk, mapped.shift);
+      }
+    }
   }
 
   /** Forget a host this browser knows. Its pairing on the host side is untouched. */
@@ -2512,6 +2647,7 @@ export class Engine {
     this.mic = null;
     this.clipboard?.close();
     this.clipboard = undefined;
+    this.virtualPadDetach();
     this.input?.detach();
     this.input = null;
     this.cursor.reset(this.opts.videoCanvas);
@@ -2721,9 +2857,14 @@ export class Engine {
         deadzone: this.tunable.deadzone,
         invertScroll: this.tunable.invertScroll,
         rawMouse: this.tunable.rawMouse,
+        touchMode: this.tunable.touchMode,
         shortcuts: new Shortcuts(pageShortcuts(this.tunable.shortcuts).bindings.filter((b) => SHORTCUT_ACTIONS.includes(b.action))),
         onShortcut: (action, device) => this.shortcut(action, device),
         onPaste: (source) => this.clipboard?.paste(source) ?? null,
+        onKeyboardGesture: (show) => {
+          for (const l of this.keyboardGestureListeners) l(show);
+        },
+        onCycleStats: () => this.cycleStats(),
       });
       this.input.attach();
     }
@@ -2735,6 +2876,21 @@ export class Engine {
       this.input.tune({ streamWidth: v.width, streamHeight: v.height });
     }
     this.input?.poll();
+    // Keep the virtual controller's 100 ms snapshot keepalive ticking and avoid physical slot clashes.
+    if (this.vpadSlot !== null) {
+      const clash =
+        typeof navigator !== "undefined" &&
+        typeof navigator.getGamepads === "function" &&
+        Array.from(navigator.getGamepads()).some((g) => g && g.mapping === "standard" && g.index === this.vpadSlot);
+      if (clash) {
+        const saved = { ...this.vpadState };
+        this.virtualPadDetach();
+        if (this.virtualPadAttach()) this.virtualPadUpdate(saved);
+      } else {
+        const s = this.vpadState;
+        this.mod._pf_gamepad(this.vpadSlot, s.buttons, s.lsX, s.lsY, s.rsX, s.rsY, s.lt, s.rt);
+      }
+    }
     // A pad chord in `poll` can end the stream; what follows would report it live again.
     if (!this.video) return;
     if (v?.width) {

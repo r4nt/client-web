@@ -8,7 +8,22 @@
 // The split is what makes a second interface cheap rather than a fork: nothing about pairing,
 // trust or the session lives in a renderer.
 
-import type { AudioSnapshot, HudCorner, KnownHost, LibraryEntry, Reach, ScreenPick, ScreenTargets, Settings, StatsPanel, UnlockForm } from "@punktfunk/stream";
+import type {
+  AudioSnapshot,
+  HudCorner,
+  KnownHost,
+  LibraryEntry,
+  PadConfig,
+  PadControl,
+  Reach,
+  ScreenPick,
+  ScreenTargets,
+  Settings,
+  StatsPanel,
+  TouchMode,
+  UnlockForm,
+  VirtualPadState,
+} from "@punktfunk/stream";
 
 /** Everything worth showing about a live session. */
 export interface SessionStats {
@@ -173,12 +188,17 @@ type ScreenBody =
       menuHint?: string;
       endGame?: string;
       notice?: string;
+      virtualPadOn?: boolean;
+      virtualPadConfig?: PadConfig;
+      padEditorOpen?: boolean;
+      softKeyboardOpen?: boolean;
+      touchMode?: TouchMode;
     }
   /**
    * The settings sheet. It renders over whatever screen was showing — including a live one —
    * so it carries no route of its own; `openSettings(false)` puts the previous screen back.
    */
-  | { kind: "settings"; values: Settings; streaming: boolean }
+  | { kind: "settings"; values: Settings; streaming: boolean; padEditorOpen?: boolean; virtualPadConfig?: PadConfig }
   /** A connect link, waiting for a yes: any site can build one, so none connects by itself. */
   | { kind: "link"; name: string; address: string; launch?: string }
   /** The gamepad console draws this one; the web shell stays out of its way. */
@@ -291,6 +311,36 @@ export interface Actions {
   /** Show or hide the address field on the home screen. Pure presentation, but the home screen
    *  is rebuilt from `app.ts` on every state change, so the flag cannot live in the renderer. */
   setAdding(on: boolean): void;
+  /** Toggle or set the on-screen virtual controller overlay during a stream. */
+  toggleVirtualPad(on?: boolean): void;
+  /** Open or close the interactive virtual controller layout editor. */
+  openPadEditor(on: boolean): void;
+  /** Persist an updated `PadConfig` (presets, scale, opacity, wide/narrow control tweaks). */
+  savePadConfig(cfg: PadConfig): void;
+  /** Show or hide the mobile soft-keyboard dock and quick-key bar. */
+  toggleSoftKeyboard(on?: boolean): void;
+  /** Switch touch input between relative `trackpad` mode and `direct` touch passthrough. */
+  toggleTouchMode(): void;
+  /** Send committed text (soft keyboard / IME) to the host. */
+  sendText(text: string): void;
+  /** Tap a virtual key on the host (e.g. Esc, Tab, Backspace, Enter, arrows, F1–F12). */
+  sendKeyTap(vk: number, shift?: boolean): void;
+  /** Press or release a modifier key edge on the host. */
+  sendKeyEdge(vk: number, down: boolean): void;
+  /** Compute laid-out virtual pad controls from Rust (`pf_client_core::virtual_pad`). */
+  vpadLayout(cfg: PadConfig, width: number, height: number): PadControl[];
+  /** Evaluate 8-way D-pad bits in Rust. */
+  vpadDpad(dx: number, dy: number, dead: number): number;
+  /** Evaluate stick `(x, y)` wire pair (`-32767..32767`, `+y` up) in Rust. */
+  vpadStick(dx: number, dy: number, radius: number, dead: number): [number, number];
+  /** Evaluate trigger pull (`0..255`) in Rust. */
+  vpadTrigger(y: number, h: number): number;
+  /** Attach the virtual Xbox 360 pad on the lowest free wire slot. */
+  vpadAttach(): boolean;
+  /** Push full virtual pad state to the host. */
+  vpadUpdate(state: VirtualPadState): void;
+  /** Flush and remove the virtual pad from the host. */
+  vpadDetach(): void;
 }
 
 export interface Ui {

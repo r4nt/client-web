@@ -79,3 +79,27 @@ export { type HostWords, setWords, type Words } from "./words.ts";
 export { FeelPlayer, padButtons, padKind, shortcutKey, tvBack } from "./input.ts";
 export { type LinkError, linkFor, type PageLink, parseLink } from "./links.ts";
 export type { VideoPlane, UploadStats } from "./video-surface.ts";
+export {
+  charToVk,
+  DEFAULT_PAD_CONFIG,
+  PAD_CONSTANTS,
+  PAD_LAYOUTS,
+  type PadConfig,
+  type PadControl,
+  type PadControlKind,
+  type PadDisc,
+  type PadLayoutPreset,
+  type PadRect,
+  type PadTweak,
+  parsePadConfig,
+  serializePadConfig,
+  TOUCH_MODES,
+  type TouchMode,
+  TouchTrackpad,
+  TRACKPAD_TUNING,
+  type TrackpadSink,
+  type TrackpadTuning,
+  unpackStick,
+  type VirtualPadState,
+  ZERO_PAD_STATE,
+} from "./virtual-pad.ts";
