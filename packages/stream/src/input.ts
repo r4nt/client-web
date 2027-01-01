@@ -237,6 +237,8 @@ export class InputPipe {
   private padState = new Map<number, { engine: Engine; physical: number; host: number }>();
   /** Relative-mouse touchscreen gesture engine (active when `opts.touchMode === "trackpad"`). */
   private readonly trackpad: TouchTrackpad;
+  /** True while touch is the active pointer device (starts true on coarse-only touchscreens). */
+  private touchActive: boolean;
 
   constructor(
     private readonly mod: PunktfunkModule,
@@ -244,6 +246,10 @@ export class InputPipe {
     private opts: InputOptions,
   ) {
     this.kb = new Engine(opts.shortcuts?.bindings ?? [], "key");
+    this.touchActive =
+      typeof matchMedia === "function" &&
+      matchMedia("(pointer: coarse)").matches &&
+      !matchMedia("(pointer: fine)").matches;
     this.trackpad = new TouchTrackpad({
       move: (dx, dy) => this.mod._pf_input(KIND.MOUSE_MOVE, 0, dx, dy, 0),
       button: (btn, down) => this.mod._pf_input(down ? KIND.MOUSE_BUTTON_DOWN : KIND.MOUSE_BUTTON_UP, btn, 0, 0, 0),
@@ -262,6 +268,12 @@ export class InputPipe {
    *  flag: the browser releases the lock on its own (Escape, losing the tab) and never asks. */
   get captured(): boolean {
     return document.pointerLockElement === this.canvas;
+  }
+
+  /** True while touch trackpad mode is driving the host pointer with relative deltas, so the
+   *  host must composite its cursor into the video stream instead of expecting a local CSS one. */
+  get trackpadCursor(): boolean {
+    return this.opts.touchMode === "trackpad" && this.touchActive;
   }
 
   /**
@@ -557,7 +569,11 @@ export class InputPipe {
 
   // --- pointer ---------------------------------------------------------------------------
   private pointer(e: PointerEvent, phase: "down" | "move" | "up"): void {
-    if (e.pointerType === "touch") return this.touch(e, phase);
+    if (e.pointerType === "touch") {
+      this.touchActive = true;
+      return this.touch(e, phase);
+    }
+    this.touchActive = false;
     e.preventDefault();
     if (phase === "down") {
       this.canvas.focus();
@@ -606,6 +622,8 @@ export class InputPipe {
     e.preventDefault();
     if (this.opts.touchMode === "trackpad") {
       if (phase === "down") {
+        // Pointer lock freezes clientX/clientY in browsers, stalling relative touch deltas.
+        if (this.captured) document.exitPointerLock();
         this.canvas.focus();
         try {
           this.canvas.setPointerCapture(e.pointerId);

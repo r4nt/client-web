@@ -615,3 +615,50 @@ test("a paste shortcut is the browser's own, or has to read", () => {
     assert.equal(press("KeyV", "v", "ctrlKey"), "read");
   });
 });
+
+test("trackpadCursor asks the host to composite the cursor on touchscreens and during touch trackpad use", () => {
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevDocument = globalThis.document;
+  try {
+    Object.assign(globalThis, {
+      matchMedia: (q: string) => ({ matches: q.includes("coarse") }),
+      document: { pointerLockElement: null, exitPointerLock() {} },
+    });
+    const mod = { _pf_input: () => {} };
+    const canvas = {
+      width: 1920,
+      height: 1080,
+      clientHeight: 1080,
+      focus() {},
+      setPointerCapture() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+    } as unknown as HTMLCanvasElement;
+    const pipe = new InputPipe(mod as never, canvas, {
+      streamWidth: 1920,
+      streamHeight: 1080,
+      pointer: "absolute",
+      deadzone: 0.05,
+      touchMode: "trackpad",
+    });
+    const sendPointer = (e: Partial<PointerEvent>, phase: "down" | "move" | "up") =>
+      (pipe as unknown as { pointer(ev: PointerEvent, p: "down" | "move" | "up"): void }).pointer(
+        { clientX: 10, clientY: 10, buttons: 0, pointerId: 1, timeStamp: 10, preventDefault() {}, ...e } as unknown as PointerEvent,
+        phase,
+      );
+
+    assert.equal(pipe.trackpadCursor, true, "coarse touchscreen starts in host-cursor mode");
+
+    pipe.tune({ touchMode: "direct" });
+    assert.equal(pipe.trackpadCursor, false);
+    pipe.tune({ touchMode: "trackpad" });
+    assert.equal(pipe.trackpadCursor, true);
+
+    sendPointer({ pointerType: "mouse" }, "move");
+    assert.equal(pipe.trackpadCursor, false, "mouse move switches back to local CSS cursor");
+    sendPointer({ pointerType: "touch" }, "down");
+    assert.equal(pipe.trackpadCursor, true, "touch switches back to host-composited cursor");
+    pipe.detach();
+  } finally {
+    Object.assign(globalThis, { matchMedia: prevMatchMedia, document: prevDocument });
+  }
+});

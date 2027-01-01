@@ -2895,7 +2895,8 @@ export class Engine {
     if (!this.video) return;
     if (v?.width) {
       const input = this.input !== null;
-      this.cursor.tick(this.mod, this.opts.videoCanvas, input, this.tunable.pointer === "absolute", this.input?.captured ?? false, v.width);
+      const hostDraws = (this.input?.captured || this.input?.trackpadCursor) ?? false;
+      this.cursor.tick(this.mod, this.opts.videoCanvas, input, this.tunable.pointer === "absolute", hostDraws, v.width);
     }
     // Audio from the first live frame too: the channel count is `Welcome`'s.
     if (this.rtpAudio) this.rtpAudio.muted = !this.tunable.audio;
