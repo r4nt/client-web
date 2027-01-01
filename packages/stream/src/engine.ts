@@ -27,7 +27,7 @@ import { STATS_TIERS, type StatsTier } from "./settings.ts";
 import type { ConsoleEvent } from "./console-bridge.ts";
 import { HostCursor } from "./cursor.ts";
 import type { HostTarget } from "./pf-connect.ts";
-import { type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform.ts";
+import { clockStepUs, type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform.ts";
 import { decodeStatsPanel, type StatsPanel } from "./stats-panel.ts";
 import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
@@ -694,6 +694,8 @@ export class Engine {
     private readonly surround = 2,
     /** Whether WebGPU gives this page an adapter, probed once at `create`: HDR needs one. */
     private readonly gpu = false,
+    /** Measured `performance.now()` step in µs, probed once at `create` for `stamp_error_us`. */
+    private readonly stampErrorUs = 0,
   ) {
     this.tunable = {
       ...TUNABLE_DEFAULTS,
@@ -763,8 +765,14 @@ export class Engine {
     if (!isSecureContext) {
       throw new Error(words.browser_needs_https());
     }
-    const [mod, codecs, channels, gpu] = await Promise.all([loadModule(), decodableCodecs(), playableChannels(), webgpuUsable()]);
-    return new Engine(mod, opts, codecs, channels, gpu);
+    const [mod, codecs, channels, gpu, stepUs] = await Promise.all([
+      loadModule(),
+      decodableCodecs(),
+      playableChannels(),
+      webgpuUsable(),
+      clockStepUs(),
+    ]);
+    return new Engine(mod, opts, codecs, channels, gpu, stepUs);
   }
 
   // --- observation ---------------------------------------------------------------------
@@ -1249,6 +1257,7 @@ export class Engine {
     this.mod._pf_session_audio?.(this.tunable.audio ? this.surround : 2);
     const mm = opts.displayMm;
     this.mod._pf_session_display_mm?.(mm ? mm[0] : 0, mm ? mm[1] : 0);
+    this.mod._pf_session_stamp_error_us?.(this.stampErrorUs);
     // An RTP track carries the codecs its answer took, and its rate is the host bridge's to set.
     const carrier = this.mod.__pfCarrier;
     const rtp = carrier instanceof RtcCarrier && carrier.rtpVideo;

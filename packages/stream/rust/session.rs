@@ -13,11 +13,11 @@
 //! R3 holds throughout. An access unit leaves as a `(ptr, len)` view for `VideoDecoder`; no
 //! decoded pixel ever enters this heap.
 
-use crate::abr::{Abr, LossReporter};
+use crate::abr::{Abr, FrameReporter, HostRate, LossReporter};
 use crate::credential;
 use crate::recovery::{self, Ask, Freeze, Step};
 use crate::transport::{send_feedback, send_frame_report, WebTransportDatagrams};
-use punktfunk_core::client::{FeedbackOut, FrameReport, PtsIndex};
+use punktfunk_core::client::FeedbackOut;
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode, Role};
 use punktfunk_core::error::PunktfunkError;
 use punktfunk_core::hud::{self, StatsSnapshot, StatsVerbosity};
@@ -29,7 +29,6 @@ use punktfunk_core::quic::v2::msg::{
     ProfileUnlock, Redirect, V2Message, Zeroizing, ENROLL_NONE, UNLOCK_PASSWORD,
 };
 use punktfunk_core::quic::v2::registry as reg;
-use punktfunk_core::quic::v2::report::{Entry, FrameTime};
 use punktfunk_core::quic::{
     AccessUpdate, AuthChallenge, BitrateChanged, ClipControl, ClipOffer, Codec, CodecPreference,
     CursorRenderMode, CursorShape, Hello, HostLoad, LaunchOutcome, LinkFacts, PairChallenge,
@@ -77,19 +76,13 @@ struct Client {
     /// decides the rate via `FEATURE_HOST_DECIDES`, or while video rides an RTP track).
     abr: Option<Box<Abr>>,
     /// Loss-window reporter when the host decides the rate (`FEATURE_HOST_DECIDES`), so the
-    /// host's adaptive FEC keeps receiving closed loss windows without a client-side ABR driver.
+    /// host's adaptive FEC keeps receiving closed loss windows without a client-side bitrate
+    /// driver.
     loss_reporter: Option<LossReporter>,
-    /// Host agreed to decide the rate from our frame reports (`FEATURE_HOST_DECIDES`).
-    host_decides: bool,
-    /// Latest bitrate the host acknowledged via `BitrateChanged` or `RateLine` (for HUD when
-    /// `abr` is `None`).
-    host_bitrate_kbps: u32,
-    /// Latest `RateLine` sent by a host driving Automatic ABR via `FEATURE_HOST_DECIDES`.
-    rate_line: Option<RateLine>,
-    /// Frame report builder when the host negotiated `FEATURE_FRAME_REPORT`.
-    frame_report: Option<FrameReport>,
-    /// Capture-timestamp → wire frame index map so `pf_hud_decoded` can report `PictureOut`.
-    pts_index: PtsIndex,
+    /// Host-reported rate state for the overlay when no client-side bitrate driver runs.
+    host_rate: HostRate,
+    /// Frame-report builder and `pts_ns → frame_index` lookup under `FEATURE_FRAME_REPORT`.
+    frame_reporter: Option<FrameReporter>,
     /// The running stream's `Welcome`, which a bitrate control built mid-stream starts from.
     welcome: Option<punktfunk_core::quic::Welcome>,
     /// The rate `Hello` asked for; `0` is Automatic.
@@ -128,9 +121,10 @@ struct Client {
     /// The stats overlay's window. No clock handshake runs in a browser, so its offset stays
     /// zero and every capture-anchored figure carries the same-host tag.
     hud: hud::Stats,
-    /// Receipt stamps by pts in whole µs (what `VideoFrame.timestamp` hands back), so a decoded
-    /// frame is timed from its arrival.
-    receipts: VecDeque<(u64, u64)>,
+    /// Receipt stamps and frame indices by pts in whole µs (what `VideoFrame.timestamp` hands
+    /// back), so a decoded frame is timed from its arrival and matched to its `frame_index` for
+    /// `PictureOut` reports.
+    receipts: VecDeque<(u64, u64, u32)>,
     /// The refresh `Hello` asked for, which the overlay names.
     fps: u32,
     /// The last closed window, the minute up to it, and the panel last laid out from both.
@@ -175,11 +169,8 @@ impl Client {
             session: None,
             abr: None,
             loss_reporter: None,
-            host_decides: false,
-            host_bitrate_kbps: 0,
-            rate_line: None,
-            frame_report: None,
-            pts_index: PtsIndex::default(),
+            host_rate: HostRate::default(),
+            frame_reporter: None,
             welcome: None,
             bitrate_kbps: 0,
             codec: None,
@@ -262,11 +253,8 @@ pub extern "C" fn pf_session_reset() {
         c.session = None;
         c.abr = None;
         c.loss_reporter = None;
-        c.host_decides = false;
-        c.host_bitrate_kbps = 0;
-        c.rate_line = None;
-        c.frame_report = None;
-        c.pts_index = PtsIndex::default();
+        c.host_rate = HostRate::default();
+        c.frame_reporter = None;
         c.welcome = None;
         c.inbox.clear();
         c.frames = 0;
@@ -434,6 +422,9 @@ thread_local! {
     /// Synthetic display size in millimetres for `Hello` and `Reconfigure`. Kept across redirects
     /// and redials until the page updates or clears it.
     static DISPLAY_MM: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
+    /// Measured `performance.now()` step in µs for `ClientHello::stamp_error_us`, set by
+    /// [`pf_session_stamp_error_us`].
+    static STAMP_ERROR_US: std::cell::Cell<u32> = const { std::cell::Cell::new(crate::abr::MIN_STAMP_ERROR_US) };
 }
 
 /// The page prompts when the host closes with `profile-locked`. Without this the host tells
@@ -483,6 +474,13 @@ pub extern "C" fn pf_session_display_mm(w_mm: u32, h_mm: u32) {
     DISPLAY_MM.with(|d| d.set(mm));
 }
 
+/// Measured `performance.now()` step in µs for `ClientHello::stamp_error_us`. `Hello` sends the
+/// larger of this and [`crate::abr::MIN_STAMP_ERROR_US`].
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_session_stamp_error_us(us: u32) {
+    STAMP_ERROR_US.with(|s| s.set(us));
+}
+
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
 /// the dial, for an approval or while a profile's desktop starts.
 #[unsafe(no_mangle)]
@@ -515,7 +513,7 @@ pub extern "C" fn pf_session_external_video(on: u32) {
         if on != 0 {
             c.abr = None;
             c.loss_reporter = None;
-        } else if c.host_decides {
+        } else if c.host_rate.host_decides {
             if c.loss_reporter.is_none() {
                 let drops = u64::from(crate::transport::pf_rx_dropped());
                 c.loss_reporter = Some(LossReporter::new(drops));
@@ -641,25 +639,21 @@ pub unsafe extern "C" fn pf_session_hello(
     // SAFETY: as above, `profile_len` bytes at `profile`.
     let profile = unsafe { utf8_arg(profile, profile_len) };
     let unlock = UNLOCK.with(|u| u.borrow().is_some());
-    // `PROFILES`: this page follows a `Redirect` to the seat a door sends it to.
-    // `HOST_LOAD`: the overlay shows the host's CPU and GPU load.
-    // `FRAME_REPORT` + `HOST_DECIDES`: let the host drive Automatic ABR without a shared clock
-    // (omitted when video rides an external WebRTC RTP track, whose bridge drives the rate).
-    let mut features = FeatureSet::default()
-        .with(reg::FEATURE_PROFILES)
-        .with(reg::FEATURE_HOST_LOAD);
-    if !EXTERNAL_VIDEO.with(std::cell::Cell::get) {
-        features = features
-            .with(reg::FEATURE_FRAME_REPORT)
-            .with(reg::FEATURE_HOST_DECIDES);
-    }
-    if unlock || PROMPTS.with(std::cell::Cell::get) {
-        features = features.with(reg::FEATURE_PROFILE_UNLOCK);
-    }
-    // Announced here, sent by `pf_cred_signed`.
-    if unlock {
-        features = features.with(reg::FEATURE_UNLOCK_FOLLOWS);
-    }
+    let prompts = PROMPTS.with(std::cell::Cell::get);
+    let features = if EXTERNAL_VIDEO.with(std::cell::Cell::get) {
+        let mut f = FeatureSet::default()
+            .with(reg::FEATURE_PROFILES)
+            .with(reg::FEATURE_HOST_LOAD);
+        if unlock || prompts {
+            f = f.with(reg::FEATURE_PROFILE_UNLOCK);
+        }
+        if unlock {
+            f = f.with(reg::FEATURE_UNLOCK_FOLLOWS);
+        }
+        f
+    } else {
+        crate::vocabulary::hello_features(unlock, prompts)
+    };
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
         let hello = Hello {
@@ -737,7 +731,7 @@ pub unsafe extern "C" fn pf_session_hello(
             vr: None,
             // Firefox and Safari coarsen clocks to 1 ms; stating 1000 µs bounds the error so
             // clean frame reports can still prove link capacity and let the host raise the rate.
-            stamp_error_us: Some(1000),
+            stamp_error_us: crate::abr::stamp_error_us(STAMP_ERROR_US.with(std::cell::Cell::get)),
             take_over: take_over != 0,
         });
         c.display_mm = display_mm;
@@ -1044,17 +1038,13 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
             }
         }
         BitrateChanged::TYPE => {
-            if let Ok(changed) = BitrateChanged::from_body(body) {
-                c.host_bitrate_kbps = changed.bitrate_kbps;
-            }
             if let Some(abr) = c.abr.as_mut() {
                 abr.on_ack(body);
             }
         }
         RateLine::TYPE => {
             if let Ok(line) = RateLine::from_body(body) {
-                c.host_bitrate_kbps = line.bitrate_kbps;
-                c.rate_line = Some(line);
+                c.host_rate.on_rate_line(line);
             }
         }
         // The host rebuilt capture and encoder: the bitrate window in flight is not the link's.
@@ -1189,15 +1179,12 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
             session.set_measure_train(host_decides);
             c.session = Some(Box::new(session));
             let drops = u64::from(crate::transport::pf_rx_dropped());
-            c.host_decides = host_decides;
-            c.host_bitrate_kbps = welcome.bitrate_kbps;
-            c.rate_line = None;
-            c.frame_report = wants_report.then(FrameReport::default);
-            c.pts_index = PtsIndex::default();
+            c.host_rate = HostRate::start(host_decides, welcome.bitrate_kbps);
+            c.frame_reporter = wants_report.then(FrameReporter::default);
             let external_video = EXTERNAL_VIDEO.with(std::cell::Cell::get);
-            c.abr = (!c.host_decides && !external_video)
+            c.abr = (!host_decides && !external_video)
                 .then(|| Box::new(Abr::new(&welcome, c.bitrate_kbps, drops)));
-            c.loss_reporter = (c.host_decides && !external_video).then(|| LossReporter::new(drops));
+            c.loss_reporter = (host_decides && !external_video).then(|| LossReporter::new(drops));
             c.welcome = Some(welcome);
             c.phase = Phase::Live;
             send(&Ready {});
@@ -1242,36 +1229,21 @@ pub extern "C" fn pf_session_pump() -> u32 {
             asks,
             abr,
             loss_reporter,
-            frame_report,
-            pts_index,
+            frame_reporter,
             ..
         } = &mut *c;
         let (Some(codec), Some(session)) = (*codec, session.as_mut()) else {
             return 0;
         };
-        let drain_arrivals = |session: &mut Session, report: &mut Option<FrameReport>| {
-            let Some(report) = report.as_mut() else {
-                return;
-            };
-            let now = Instant::now();
-            for arrival in session.take_arrivals() {
-                if let Some(dg) = report.note(Entry::Frame(arrival), now) {
-                    send_frame_report(&dg);
-                }
-            }
-            if let Some(train) = session.take_train() {
-                if let Some(dg) = report.note(Entry::Train(train), now) {
-                    send_frame_report(&dg);
-                }
-            }
-        };
         let mut delivered = 0;
         // `poll_frame` returns an error when the ring is empty, which is the non-blocking
         // contract rather than a failure — stop draining and come back next frame.
         while let Ok(frame) = session.poll_frame() {
-            // Report frame arrivals right after each `poll_frame()`, before hand-in, matching
-            // the native pump's order.
-            drain_arrivals(session, frame_report);
+            if let Some(reporter) = frame_reporter.as_mut() {
+                reporter.drain_arrivals(session, Instant::now(), |dg| {
+                    send_frame_report(dg);
+                });
+            }
             if frame.data.is_empty() {
                 break;
             }
@@ -1299,17 +1271,17 @@ pub extern "C" fn pf_session_pump() -> u32 {
             if receipts.len() >= RECEIPTS {
                 receipts.pop_front();
             }
-            receipts.push_back((frame.pts_ns / 1000, frame.received_ns));
+            receipts.push_back((frame.pts_ns / 1000, frame.received_ns, frame.frame_index));
             let key = i32::from(crate::keyframe::is_keyframe(&frame.data, codec));
-            if let Some(report) = frame_report.as_mut() {
-                pts_index.insert(frame.pts_ns, frame.frame_index);
-                let handed = Entry::HandedToDecoder(FrameTime {
-                    index: frame.frame_index,
-                    at_us: Some(punktfunk_core::client::now_us()),
-                });
-                if let Some(dg) = report.note(handed, Instant::now()) {
-                    send_frame_report(&dg);
-                }
+            if let Some(reporter) = frame_reporter.as_mut() {
+                reporter.on_au(
+                    frame.frame_index,
+                    punktfunk_core::client::now_us(),
+                    Instant::now(),
+                    |dg| {
+                        send_frame_report(dg);
+                    },
+                );
             }
             // SAFETY: the page reads `len` bytes at `ptr` and returns before this does; `frame`
             // owns the buffer for the whole call. R3: what crosses is the encoded access unit,
@@ -1330,12 +1302,14 @@ pub extern "C" fn pf_session_pump() -> u32 {
             }
         }
         *frames += u64::from(delivered);
-        drain_arrivals(session, frame_report);
         let now = Instant::now();
-        if let Some(report) = frame_report.as_mut() {
-            if let Some(dg) = report.overdue(now) {
-                send_frame_report(&dg);
-            }
+        if let Some(reporter) = frame_reporter.as_mut() {
+            reporter.drain_arrivals(session, now, |dg| {
+                send_frame_report(dg);
+            });
+            reporter.on_overdue(now, |dg| {
+                send_frame_report(dg);
+            });
         }
         // A drop the reassembler booked past the gap's credit is a fresh loss, and a hold with
         // no re-anchor for 500 ms re-asks: both want an IDR. Otherwise the lost range goes out
@@ -1449,25 +1423,23 @@ pub extern "C" fn pf_hud_decoded(pts_us: f64, decoded_ms: f64) {
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
         c.hud.note_decoded(key * 1000, decoded_ns);
-        if let Some(&(_, received_ns)) = c.receipts.iter().rev().find(|(p, _)| *p == key) {
+        let matched = c
+            .receipts
+            .iter()
+            .rev()
+            .find(|(p, _, _)| *p == key)
+            .copied();
+        if let Some((_, received_ns, frame_index)) = matched {
             let us = decoded_ns.saturating_sub(received_ns) / 1000;
             c.hud.note_decode_us(us, false);
             if let Some(abr) = c.abr.as_mut() {
                 abr.on_decode_us(us);
             }
-        }
-        if let Some(index) = c.pts_index.take(key * 1_000) {
-            if let Some(report) = c.frame_report.as_mut() {
+            if let Some(reporter) = c.frame_reporter.as_mut() {
                 if let Some(at_us) = punktfunk_core::client::picture_out_us(decoded_ns) {
-                    if let Some(dg) = report.note(
-                        Entry::PictureOut(FrameTime {
-                            index,
-                            at_us: Some(at_us),
-                        }),
-                        Instant::now(),
-                    ) {
-                        send_frame_report(&dg);
-                    }
+                    reporter.on_decoded(frame_index, at_us, Instant::now(), |dg| {
+                        send_frame_report(dg);
+                    });
                 }
             }
         }
@@ -1519,12 +1491,12 @@ pub extern "C" fn pf_hud_drain(skipped: u32) {
         });
         if let Some(abr) = &c.abr {
             (counters.target_kbps, counters.rate_cut) = (abr.target_kbps, abr.rate_cut);
-        } else if c.host_bitrate_kbps > 0 {
-            counters.target_kbps = c.host_bitrate_kbps;
+        } else if c.host_rate.target_kbps > 0 {
+            counters.target_kbps = c.host_rate.target_kbps;
         }
         let mut snap = c.hud.drain(&counters);
         snap.auto_rate = c.bitrate_kbps == 0;
-        snap.rate_line = c.rate_line;
+        snap.rate_line = c.host_rate.rate_line;
         (snap.width, snap.height, snap.refresh_hz) = (c.width, c.height, c.fps);
         snap.codec = c.codec.map_or("", Codec::label).into();
         snap.decoder = match c.decoder_accel {

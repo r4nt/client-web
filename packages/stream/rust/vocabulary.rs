@@ -6,10 +6,33 @@
 
 use punktfunk_core::client::{end_class, PunktfunkEndReason};
 use punktfunk_core::config::GamepadPref;
-#[cfg(test)]
+use punktfunk_core::quic::v2::features::FeatureSet;
 use punktfunk_core::quic::v2::registry as reg;
 use punktfunk_core::quic::{PATH_SHRANK_CLOSE_CODE, QUIT_CLOSE_CODE};
 use punktfunk_core::reject::RejectReason;
+
+/// Feature flags advertised in `ClientHello`.
+///
+/// - `PROFILES`: this page follows a `Redirect` to the seat a door sends it to.
+/// - `HOST_LOAD`: the overlay shows the host's CPU and GPU load.
+/// - `FRAME_REPORT` + `HOST_DECIDES`: let the host drive Automatic bitrate from frame reports
+///   without a shared clock.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn hello_features(unlock: bool, prompts: bool) -> FeatureSet {
+    let mut features = FeatureSet::default()
+        .with(reg::FEATURE_PROFILES)
+        .with(reg::FEATURE_HOST_LOAD)
+        .with(reg::FEATURE_FRAME_REPORT)
+        .with(reg::FEATURE_HOST_DECIDES);
+    if unlock || prompts {
+        features = features.with(reg::FEATURE_PROFILE_UNLOCK);
+    }
+    // Announced here, sent by `pf_cred_signed`.
+    if unlock {
+        features = features.with(reg::FEATURE_UNLOCK_FOLLOWS);
+    }
+    features
+}
 
 /// Core's stable token for close `code`: a refusal's [`RejectReason::as_str`], `quit` and
 /// `path-shrank` for the two stream codes, empty for a code core does not name.
@@ -183,6 +206,25 @@ mod tests {
             assert_eq!(pad_byte(name), byte, "{name}");
         }
         assert_eq!(pad_byte("a pad from a newer page"), 1, "Xbox 360");
+    }
+
+    #[test]
+    fn hello_features_offer_host_decides_and_frame_report() {
+        let base = hello_features(false, false);
+        assert!(base.has(reg::FEATURE_PROFILES));
+        assert!(base.has(reg::FEATURE_HOST_LOAD));
+        assert!(base.has(reg::FEATURE_FRAME_REPORT));
+        assert!(base.has(reg::FEATURE_HOST_DECIDES));
+        assert!(!base.has(reg::FEATURE_PROFILE_UNLOCK));
+        assert!(!base.has(reg::FEATURE_UNLOCK_FOLLOWS));
+
+        let prompt = hello_features(false, true);
+        assert!(prompt.has(reg::FEATURE_PROFILE_UNLOCK));
+        assert!(!prompt.has(reg::FEATURE_UNLOCK_FOLLOWS));
+
+        let unlock = hello_features(true, false);
+        assert!(unlock.has(reg::FEATURE_PROFILE_UNLOCK));
+        assert!(unlock.has(reg::FEATURE_UNLOCK_FOLLOWS));
     }
 
     /// Every frame core's table says a client reads is read by the page's dispatch or listed in
